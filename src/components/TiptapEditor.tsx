@@ -39,6 +39,8 @@ import {
   Undo2,
   Redo2,
   MessageSquareText,
+  Search,
+  BookOpen,
 } from 'lucide-react';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { fetchAllVectorEmbeddings, VectorMapResult } from '../lib/supabase';
@@ -46,9 +48,21 @@ import {
   computeRelatedNoteSuggestions,
   collectWorkspaceTags,
   requestSuggestTags,
+  requestSuggestTitle,
   MAX_AI_TAGS_PER_ITEM,
 } from '../lib/discoverAi';
 import { TagSuggestionsPanel } from './TagSuggestionsPanel';
+import { WikilinkMenu, WikilinkCandidate } from './WikilinkMenu';
+import {
+  WikilinkTriggerMatch,
+  applyWikilinkOnSelectionOrCursor,
+  detectWikilinkTrigger,
+  extractWikilinksFromHtml,
+  hasWikilinkToTarget,
+  insertWikilinkAtRange,
+  isWikilinkAllowedUri,
+  parseWikilinkHref,
+} from '../lib/wikilinks';
 import {
   EditorAiSheet,
   SlashCommandMenu,
@@ -99,6 +113,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     toggleExcludeNoteFromEmbed,
     isCloudflareConnected,
     isSupabaseConnected,
+    openQuickJump,
   } = useNoesis();
 
   const proseScrollRef = useScrollRestoration<HTMLDivElement>(
@@ -106,6 +121,10 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
   );
 
   const [title, setTitle] = useState(activeNote?.title || '');
+  const [isGeneratingTitle, setIsGeneratingTitle] = useState(false);
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const titleRef = React.useRef(title);
+  titleRef.current = title;
   const [isEmbeddingLoading, setIsEmbeddingLoading] = useState(false);
   const [embedNotice, setEmbedNotice] = useState<string | null>(null);
   const [isEditorFocused, setIsEditorFocused] = useState(false);
@@ -118,6 +137,14 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
   flushNoteOnExitRef.current = flushNoteOnExit;
   const updateNoteRef = React.useRef(updateNote);
   updateNoteRef.current = updateNote;
+  const notesRef = React.useRef(notes);
+  notesRef.current = notes;
+  const fragmentsRef = React.useRef(fragments);
+  fragmentsRef.current = fragments;
+  const setActiveNoteIdRef = React.useRef(setActiveNoteId);
+  setActiveNoteIdRef.current = setActiveNoteId;
+  const openFragmentDrawerRef = React.useRef(openFragmentDrawer);
+  openFragmentDrawerRef.current = openFragmentDrawer;
 
   useEffect(() => {
     activeNoteIdRef.current = activeNote?.id;
@@ -139,6 +166,8 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
   }, []);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
+  const [linkDialogMode, setLinkDialogMode] = useState<'url' | 'wikilink'>('url');
+  const [wikilinkDialogQuery, setWikilinkDialogQuery] = useState('');
   const [showImageDialog, setShowImageDialog] = useState(false);
   const [imageCaption, setImageCaption] = useState('');
   const [copiedNotification, setCopiedNotification] = useState(false);
@@ -165,6 +194,13 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
   const [aiSnapshot, setAiSnapshot] = useState<EditorAiSnapshot | null>(null);
   const [aiAutoRunAction, setAiAutoRunAction] = useState<WritingAssistAction | null>(null);
   const [slashTrigger, setSlashTrigger] = useState<SlashTriggerMatch | null>(null);
+  const [wikilinkTrigger, setWikilinkTrigger] = useState<WikilinkTriggerMatch | null>(null);
+  const [activeWikilinkPopover, setActiveWikilinkPopover] = useState<{
+    kind: 'note' | 'fragment';
+    id: string;
+    title: string;
+    coords: { left: number; top: number; bottom: number };
+  } | null>(null);
   const [desktopSelectionCoords, setDesktopSelectionCoords] = useState<{
     left: number;
     top: number;
@@ -196,6 +232,8 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     setInspectorTab('metadata');
     setShowLinkSearchDropdown(false);
     setSearchRelatedQuery('');
+    setIsGeneratingTitle(false);
+    setTitleError(null);
     setIsSuggestingTags(false);
     setTagSuggestError(null);
     setTagSuggestResult(null);
@@ -205,6 +243,11 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     setAiSnapshot(null);
     setAiAutoRunAction(null);
     setSlashTrigger(null);
+    setWikilinkTrigger(null);
+    setActiveWikilinkPopover(null);
+    setShowLinkDialog(false);
+    setLinkDialogMode('url');
+    setWikilinkDialogQuery('');
     setDesktopSelectionCoords(null);
   }, [activeNote?.id]);
 
@@ -226,6 +269,8 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
       Underline,
       Link.configure({
         openOnClick: false,
+        protocols: ['noesis'],
+        isAllowedUri: (url, ctx) => isWikilinkAllowedUri(url, ctx.defaultValidate),
         HTMLAttributes: {
           class: 'text-[#9A3412] dark:text-[#EA580C] underline decoration-[#9A3412]/40 hover:decoration-[#9A3412]',
         },
@@ -242,6 +287,45 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
       },
       scrollThreshold: { top: 24, right: 0, bottom: 32, left: 0 },
       scrollMargin: { top: 24, right: 0, bottom: 32, left: 0 },
+      handleClick: (_view, _pos, event) => {
+        const anchor = (event.target as HTMLElement | null)?.closest?.('a');
+        if (!anchor) {
+          setActiveWikilinkPopover(null);
+          return false;
+        }
+        const parsed = parseWikilinkHref(anchor.getAttribute('href'));
+        if (!parsed) {
+          setActiveWikilinkPopover(null);
+          return false;
+        }
+        event.preventDefault();
+        if (event.metaKey || event.ctrlKey) {
+          setActiveWikilinkPopover(null);
+          if (parsed.kind === 'note') {
+            setActiveNoteIdRef.current(parsed.id);
+          } else {
+            openFragmentDrawerRef.current(parsed.id);
+          }
+          return true;
+        }
+        const rect = anchor.getBoundingClientRect();
+        const resolvedTitle =
+          parsed.kind === 'note'
+            ? notesRef.current.find((n) => n.id === parsed.id)?.title?.trim() ||
+              anchor.textContent?.trim() ||
+              'Untitled Note'
+            : fragmentsRef.current.find((f) => f.id === parsed.id)?.title?.trim() ||
+              anchor.textContent?.trim() ||
+              'Untitled Fragment';
+
+        setActiveWikilinkPopover({
+          kind: parsed.kind,
+          id: parsed.id,
+          title: resolvedTitle,
+          coords: { left: rect.left, top: rect.top, bottom: rect.bottom },
+        });
+        return false;
+      },
       ...clipboardProps,
     },
     onFocus: () => {
@@ -274,6 +358,23 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
         }
         return nextSlash;
       });
+      const nextWikilink = detectWikilinkTrigger(ed);
+      setWikilinkTrigger((prev) => {
+        if (!prev && !nextWikilink) return prev;
+        if (
+          prev &&
+          nextWikilink &&
+          prev.from === nextWikilink.from &&
+          prev.to === nextWikilink.to &&
+          prev.query === nextWikilink.query
+        ) {
+          return prev;
+        }
+        return nextWikilink;
+      });
+      if (!ed.isActive('link')) {
+        setActiveWikilinkPopover(null);
+      }
       if (typeof window !== 'undefined' && window.innerWidth >= 768 && !ed.state.selection.empty) {
         try {
           const coords = ed.view.coordsAtPos(ed.state.selection.from);
@@ -290,6 +391,10 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     },
     onUpdate: ({ editor }) => {
       setSlashTrigger(detectSlashCommandTrigger(editor));
+      setWikilinkTrigger(detectWikilinkTrigger(editor));
+      if (!editor.isActive('link')) {
+        setActiveWikilinkPopover(null);
+      }
       if (editor.state.selection.empty) {
         setDesktopSelectionCoords(null);
       }
@@ -399,6 +504,31 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     [editor, slashTrigger]
   );
 
+  const handleWikilinkSelect = useCallback(
+    (candidate: WikilinkCandidate) => {
+      if (!editor || editor.isDestroyed || !wikilinkTrigger) return;
+      insertWikilinkAtRange(
+        editor,
+        { from: wikilinkTrigger.from, to: wikilinkTrigger.to },
+        candidate
+      );
+      setWikilinkTrigger(null);
+    },
+    [editor, wikilinkTrigger]
+  );
+
+  const handleOpenWikilinkTarget = useCallback(
+    (kind: 'note' | 'fragment', id: string) => {
+      setActiveWikilinkPopover(null);
+      if (kind === 'note') {
+        setActiveNoteId(id);
+      } else {
+        openFragmentDrawer(id);
+      }
+    },
+    [setActiveNoteId, openFragmentDrawer]
+  );
+
   // When activeNote changes externally, update editor content
   useEffect(() => {
     if (editor && activeNote && editor.getHTML() !== activeNote.content) {
@@ -409,6 +539,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
   const handleTitleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newTitle = e.target.value;
     setTitle(newTitle);
+    if (titleError) setTitleError(null);
     if (activeNote) {
       updateNote(activeNote.id, { title: newTitle });
     }
@@ -420,6 +551,53 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
         updateNote(activeNote.id, { title });
       }
       flushNoteSave(activeNote.id);
+    }
+  };
+
+  const handleGenerateTitle = async () => {
+    if (!activeNote || isGeneratingTitle) return;
+    const targetNoteId = activeNote.id;
+    const titleAtStart = titleRef.current;
+    const rawHtml = editor ? editor.getHTML() : activeNote.content;
+    const plainContent = rawHtml
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (plainContent.length < 6) {
+      setTitleError('Tulis isi catatan dulu (minimal beberapa kata) sebelum membuat judul otomatis.');
+      return;
+    }
+
+    setIsGeneratingTitle(true);
+    setTitleError(null);
+
+    try {
+      const res = await requestSuggestTitle({
+        kind: 'note',
+        content: rawHtml,
+        currentTitle: titleAtStart.trim() || undefined,
+        source: sourceInput.trim() || undefined,
+        itemType: activeNote.type,
+        tags: activeNote.tags,
+      });
+
+      if (activeNoteIdRef.current !== targetNoteId) return;
+      if (titleRef.current !== titleAtStart) return;
+
+      if (res.title) {
+        setTitle(res.title);
+        updateNoteRef.current(targetNoteId, { title: res.title });
+        flushNoteSaveRef.current(targetNoteId);
+      }
+    } catch (err: any) {
+      if (activeNoteIdRef.current !== targetNoteId) return;
+      setTitleError(err?.message || 'Gagal membuat judul otomatis.');
+    } finally {
+      if (activeNoteIdRef.current === targetNoteId) {
+        setIsGeneratingTitle(false);
+      }
     }
   };
 
@@ -616,11 +794,129 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     return `${day}/${month}/${year}`;
   };
 
-  // Related notes computations
-  const relatedNotes = useMemo(() => {
-    if (!activeNote || !activeNote.relatedNoteIds) return [];
-    return notes.filter((n) => activeNote.relatedNoteIds.includes(n.id));
+  // Related notes computations (Option A: deduplicated manual/Discover + outgoing wikilinks + incoming backlinks)
+  const manualRelatedNoteIdSet = useMemo(
+    () => new Set(activeNote?.relatedNoteIds || []),
+    [activeNote?.relatedNoteIds]
+  );
+
+  const outgoingWikilinks = useMemo(
+    () => extractWikilinksFromHtml(activeNote?.content),
+    [activeNote?.content]
+  );
+
+  const outgoingNoteWikilinkIdSet = useMemo(() => {
+    const set = new Set<string>();
+    if (!activeNote) return set;
+    for (const item of outgoingWikilinks) {
+      if (item.kind === 'note' && item.id !== activeNote.id) {
+        set.add(item.id);
+      }
+    }
+    return set;
+  }, [outgoingWikilinks, activeNote]);
+
+  const outgoingFragmentWikilinkIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of outgoingWikilinks) {
+      if (item.kind === 'fragment') {
+        set.add(item.id);
+      }
+    }
+    return set;
+  }, [outgoingWikilinks]);
+
+  const discoverFragmentIdSet = useMemo(() => {
+    const set = new Set<string>();
+    if (!activeNote || approvedConnections.length === 0) return set;
+    for (const pairKey of approvedConnections) {
+      const [idA, idB] = pairKey.split('::');
+      if (idA === activeNote.id) set.add(idB);
+      else if (idB === activeNote.id) set.add(idA);
+    }
+    return set;
+  }, [activeNote, approvedConnections]);
+
+  const combinedRelatedNotes = useMemo(() => {
+    if (!activeNote) return [];
+    const seen = new Set<string>();
+    const list: {
+      note: (typeof notes)[number];
+      isManualOrDiscover: boolean;
+      isFromWikilink: boolean;
+    }[] = [];
+
+    for (const n of notes) {
+      if (n.id === activeNote.id) continue;
+      const isManualOrDiscover = manualRelatedNoteIdSet.has(n.id);
+      const isFromWikilink = outgoingNoteWikilinkIdSet.has(n.id);
+      if ((isManualOrDiscover || isFromWikilink) && !seen.has(n.id)) {
+        seen.add(n.id);
+        list.push({ note: n, isManualOrDiscover, isFromWikilink });
+      }
+    }
+    return list;
+  }, [activeNote, notes, manualRelatedNoteIdSet, outgoingNoteWikilinkIdSet]);
+
+  const combinedRelatedFragments = useMemo(() => {
+    if (!activeNote) return [];
+    const seen = new Set<string>();
+    const list: {
+      fragment: (typeof fragments)[number];
+      isFromDiscover: boolean;
+      isFromWikilink: boolean;
+    }[] = [];
+
+    for (const f of fragments) {
+      const isFromDiscover = discoverFragmentIdSet.has(f.id);
+      const isFromWikilink = outgoingFragmentWikilinkIdSet.has(f.id);
+      if ((isFromDiscover || isFromWikilink) && !seen.has(f.id)) {
+        seen.add(f.id);
+        list.push({ fragment: f, isFromDiscover, isFromWikilink });
+      }
+    }
+    return list;
+  }, [activeNote, fragments, discoverFragmentIdSet, outgoingFragmentWikilinkIdSet]);
+
+  const backlinkNotes = useMemo(() => {
+    if (!activeNote) return [];
+    return notes.filter(
+      (n) =>
+        !n.archived &&
+        n.id !== activeNote.id &&
+        hasWikilinkToTarget(n.content, 'note', activeNote.id)
+    );
   }, [activeNote, notes]);
+
+  const totalRelatedCount =
+    combinedRelatedNotes.length + combinedRelatedFragments.length + backlinkNotes.length;
+
+  const linkDialogCandidates = useMemo(() => {
+    if (!showLinkDialog || linkDialogMode !== 'wikilink') return [];
+    const q = wikilinkDialogQuery.trim().toLowerCase();
+    const noteCandidates = notes
+      .filter((n) => !n.archived && n.id !== activeNote?.id)
+      .filter((n) => !q || (n.title || '').toLowerCase().includes(q) || n.tags.some((t) => t.toLowerCase().includes(q)))
+      .map((n) => ({
+        kind: 'note' as const,
+        id: n.id,
+        title: n.title?.trim() || 'Untitled Note',
+        sublabel: `Note · ${n.type}`,
+        updatedAt: n.updatedAt || n.createdAt,
+      }));
+    const fragCandidates = fragments
+      .filter((f) => !q || (f.title || '').toLowerCase().includes(q) || (f.content || '').toLowerCase().includes(q))
+      .map((f) => ({
+        kind: 'fragment' as const,
+        id: f.id,
+        title: f.title?.trim() || 'Untitled Fragment',
+        sublabel: `Fragment · ${f.type}`,
+        updatedAt: f.updatedAt || f.date,
+      }));
+    return [...noteCandidates, ...fragCandidates]
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+      .slice(0, 12);
+  }, [showLinkDialog, linkDialogMode, wikilinkDialogQuery, notes, fragments, activeNote?.id]);
 
   const unlinkedNotes = useMemo(() => {
     if (!activeNote) return [];
@@ -642,18 +938,6 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     if (!activeNote || unlinkedNotes.length === 0) return [];
     return computeRelatedNoteSuggestions(activeNote, unlinkedNotes, vectorMap, 4);
   }, [activeNote, unlinkedNotes, vectorMap]);
-
-  // Fragments linked to this Note via approved Discover connections
-  const relatedFragments = useMemo(() => {
-    if (!activeNote || approvedConnections.length === 0) return [];
-    const linkedFragIds = new Set<string>();
-    for (const pairKey of approvedConnections) {
-      const [idA, idB] = pairKey.split('::');
-      if (idA === activeNote.id) linkedFragIds.add(idB);
-      else if (idB === activeNote.id) linkedFragIds.add(idA);
-    }
-    return fragments.filter((f) => linkedFragIds.has(f.id));
-  }, [activeNote, approvedConnections, fragments]);
 
   if (!activeNote || !editor) {
     return (
@@ -830,18 +1114,15 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
               <span className="text-[11px] font-medium leading-none">Ask</span>
             </button>
 
-            {/* 1. Favorite Star (Berdiri Sendiri) */}
+            {/* 1. Quick Jump Search Trigger (Icon only) */}
             <button
-              onClick={() => toggleFavoriteNote(activeNote.id)}
-              aria-label="Toggle favorite"
-              title={activeNote.favorite ? 'Favorited' : 'Add to Favorites'}
-              className={`p-1.5 rounded-lg transition-colors ${
-                activeNote.favorite
-                  ? 'text-[#B45309] dark:text-[#F59E0B] bg-[#FED7AA]/30 dark:bg-[#431407]/40'
-                  : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#272422]'
-              }`}
+              type="button"
+              onClick={openQuickJump}
+              aria-label="Quick Jump"
+              title="Quick Jump (Ctrl+K)"
+              className="p-1.5 rounded-lg text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#ECE4DC] dark:hover:bg-[#272422] transition-colors"
             >
-              <Star size={16} fill={activeNote.favorite ? 'currentColor' : 'none'} />
+              <Search size={16} />
             </button>
 
             {/* 2. Document Actions Menu */}
@@ -873,6 +1154,21 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                       <span>Perbarui Sintesis</span>
                     </button>
                   )}
+
+                  <button
+                    onClick={() => {
+                      toggleFavoriteNote(activeNote.id);
+                      setShowActionMenu(false);
+                    }}
+                    className={`w-full px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-[#FAF7F2] dark:hover:bg-[#272422] text-left transition-colors ${
+                      activeNote.favorite
+                        ? 'text-[#B45309] dark:text-[#F59E0B] font-medium'
+                        : 'text-[#6B635B] dark:text-[#A8A196]'
+                    }`}
+                  >
+                    <Star size={14} fill={activeNote.favorite ? 'currentColor' : 'none'} />
+                    <span>{activeNote.favorite ? 'Favorited' : 'Add to Favorites'}</span>
+                  </button>
 
                   <button
                     onClick={() => {
@@ -1165,31 +1461,115 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                 </div>
               </div>
 
-              {/* Link Dialog Modal */}
+              {/* Link Dialog Modal (Web URL or Inline Wikilink) */}
               {showLinkDialog && (
-                <div className="absolute top-16 sm:top-24 left-1/2 -translate-x-1/2 z-30 w-[min(20rem,calc(100vw-2rem))] p-3 bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] rounded-xl shadow-xl">
-                  <p className="text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] mb-2">Insert Web Hyperlink</p>
-                  <input
-                    type="url"
-                    value={linkUrl}
-                    onChange={(e) => setLinkUrl(e.target.value)}
-                    placeholder="https://example.com/essay"
-                    className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412] mb-2"
-                  />
-                  <div className="flex justify-end gap-2">
+                <div className="absolute top-16 sm:top-24 left-1/2 -translate-x-1/2 z-30 w-[min(22rem,calc(100vw-2rem))] p-3 bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] rounded-xl shadow-xl space-y-2.5">
+                  <div className="flex items-center p-0.5 rounded-lg bg-[#F5EFEB] dark:bg-[#151413] border border-[#E8E2D8] dark:border-[#2F2B28]">
                     <button
-                      onClick={() => setShowLinkDialog(false)}
-                      className="text-xs px-2 py-1 text-[#6B635B] dark:text-[#A8A196] hover:underline"
+                      type="button"
+                      onClick={() => setLinkDialogMode('url')}
+                      className={`flex-1 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                        linkDialogMode === 'url'
+                          ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-xs'
+                          : 'text-[#6B635B] dark:text-[#A8A196]'
+                      }`}
                     >
-                      Cancel
+                      URL Web
                     </button>
                     <button
-                      onClick={handleSetLink}
-                      className="text-xs px-3 py-1 bg-[#9A3412] text-white rounded-md hover:bg-[#78280E]"
+                      type="button"
+                      onClick={() => setLinkDialogMode('wikilink')}
+                      className={`flex-1 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                        linkDialogMode === 'wikilink'
+                          ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-xs'
+                          : 'text-[#6B635B] dark:text-[#A8A196]'
+                      }`}
                     >
-                      Apply Link
+                      Catatan / Fragment
                     </button>
                   </div>
+
+                  {linkDialogMode === 'url' ? (
+                    <>
+                      <input
+                        type="url"
+                        value={linkUrl}
+                        onChange={(e) => setLinkUrl(e.target.value)}
+                        placeholder="https://example.com/essay"
+                        className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowLinkDialog(false)}
+                          className="text-xs px-2 py-1 text-[#6B635B] dark:text-[#A8A196] hover:underline"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSetLink}
+                          className="text-xs px-3 py-1 bg-[#9A3412] dark:bg-[#EA580C] text-white rounded-md hover:bg-[#78280E]"
+                        >
+                          Apply Link
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <input
+                        type="text"
+                        value={wikilinkDialogQuery}
+                        onChange={(e) => setWikilinkDialogQuery(e.target.value)}
+                        placeholder="Cari catatan atau fragment... (atau ketik [[ di editor)"
+                        autoFocus
+                        className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
+                      />
+                      <div className="max-h-44 overflow-y-auto space-y-1">
+                        {linkDialogCandidates.length === 0 ? (
+                          <p className="text-[11px] text-[#9C9388] p-2 italic text-center">
+                            Tidak ada catatan atau fragment yang cocok.
+                          </p>
+                        ) : (
+                          linkDialogCandidates.map((cand) => (
+                            <button
+                              key={`${cand.kind}:${cand.id}`}
+                              type="button"
+                              onClick={() => {
+                                applyWikilinkOnSelectionOrCursor(editor, cand);
+                                setShowLinkDialog(false);
+                                setWikilinkDialogQuery('');
+                              }}
+                              className="w-full px-2 py-1.5 rounded-lg hover:bg-[#F5EFEB] dark:hover:bg-[#272422] text-left flex items-center justify-between gap-2 transition-colors"
+                            >
+                              <span className="flex items-center gap-1.5 min-w-0 flex-1">
+                                {cand.kind === 'fragment' ? (
+                                  <Feather size={12} className="shrink-0 text-[#9A3412] dark:text-[#EA580C]" />
+                                ) : (
+                                  <BookOpen size={12} className="shrink-0 text-[#6B635B] dark:text-[#A8A196]" />
+                                )}
+                                <span className="font-serif text-xs truncate text-[#221F1D] dark:text-[#EDE8E1]">
+                                  {cand.title}
+                                </span>
+                              </span>
+                              <span className="text-[10px] font-mono text-[#9C9388] uppercase shrink-0">
+                                {cand.kind === 'fragment' ? 'Fragment' : 'Note'}
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setShowLinkDialog(false)}
+                          className="text-xs px-2 py-1 text-[#6B635B] dark:text-[#A8A196] hover:underline"
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -1229,16 +1609,45 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                 ref={proseScrollRef}
                 className="noesis-editor-scroll flex-1 min-h-0 overflow-y-auto px-3 sm:px-10 md:px-16 lg:px-24 py-3 sm:py-8 max-w-4xl mx-auto w-full"
               >
-                {/* Title Input */}
+                {/* Title Input + AI Auto-Title Button */}
                 <div className="mb-2 sm:mb-4">
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={handleTitleChange}
-                    onBlur={handleTitleBlur}
-                    placeholder="Untitled Note"
-                    className="w-full font-serif text-2xl sm:text-4xl lg:text-5xl font-medium tracking-tight bg-transparent text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none placeholder:text-[#9C9388]/60 dark:placeholder:text-[#736C62]/60 border-none p-0"
-                  />
+                  <div className="flex items-center gap-2 sm:gap-3">
+                    <input
+                      type="text"
+                      value={title}
+                      onChange={handleTitleChange}
+                      onBlur={handleTitleBlur}
+                      placeholder="Untitled Note"
+                      className="flex-1 min-w-0 font-serif text-2xl sm:text-4xl lg:text-5xl font-medium tracking-tight bg-transparent text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none placeholder:text-[#9C9388]/60 dark:placeholder:text-[#736C62]/60 border-none p-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleGenerateTitle}
+                      disabled={isGeneratingTitle}
+                      title={title.trim() ? 'Buat ulang judul otomatis dengan AI' : 'Buat judul otomatis dengan AI'}
+                      aria-label={title.trim() ? 'Buat ulang judul otomatis dengan AI' : 'Buat judul otomatis dengan AI'}
+                      className="shrink-0 w-8 h-8 sm:w-9 sm:h-9 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#F5EFEB]/70 dark:bg-[#221F1E] text-[#6B635B] dark:text-[#A8A196] hover:text-[#9A3412] dark:hover:text-[#EA580C] hover:border-[#9A3412]/40 dark:hover:border-[#EA580C]/40 hover:bg-[#9A3412]/5 dark:hover:bg-[#EA580C]/10 disabled:opacity-60 transition-colors flex items-center justify-center"
+                    >
+                      {isGeneratingTitle ? (
+                        <Loader2 size={15} className="animate-spin text-[#9A3412] dark:text-[#EA580C]" />
+                      ) : (
+                        <Sparkles size={15} />
+                      )}
+                    </button>
+                  </div>
+                  {titleError && (
+                    <div className="mt-1.5 flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400">
+                      <span>{titleError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setTitleError(null)}
+                        className="p-0.5 rounded hover:bg-[#E8E2D8]/50 dark:hover:bg-[#2F2B28]"
+                        aria-label="Tutup pesan error judul"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="h-px w-full bg-[#E8E2D8] dark:bg-[#2F2B28] my-3 sm:my-6" />
@@ -1293,7 +1702,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                       : 'text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1]'
                   }`}
                 >
-                  Related ({relatedNotes.length + relatedFragments.length})
+                  Related ({totalRelatedCount})
                 </button>
               </div>
             </div>
@@ -1560,169 +1969,204 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                 </div>
               </div>
             ) : (
-              /* TAB 2: RELATED (Single combined list of Notes & Fragments) */
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
-                    Related ({relatedNotes.length + relatedFragments.length})
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowLinkSearchDropdown((prev) => !prev)}
-                    className="text-xs text-[#9A3412] dark:text-[#EA580C] hover:underline flex items-center gap-1 font-medium"
-                  >
-                    <Plus size={12} />
-                    <span>Link Note</span>
-                  </button>
-                </div>
+              /* TAB 2: RELATED (Option A: Deduplicated Manual/Discover/Outgoing Wikilinks + Backlinks) */
+              <div className="space-y-4">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                      Terkait ({combinedRelatedNotes.length + combinedRelatedFragments.length})
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowLinkSearchDropdown((prev) => !prev)}
+                      className="text-xs text-[#9A3412] dark:text-[#EA580C] hover:underline flex items-center gap-1 font-medium"
+                    >
+                      <Plus size={12} />
+                      <span>Link Note</span>
+                    </button>
+                  </div>
 
-                {showLinkSearchDropdown && (
-                  <div className="p-2.5 bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] rounded-xl shadow-md space-y-2">
-                    <input
-                      type="text"
-                      value={searchRelatedQuery}
-                      onChange={(e) => setSearchRelatedQuery(e.target.value)}
-                      placeholder="Search note to link..."
-                      className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#332F2C] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
-                      autoFocus
-                    />
+                  {showLinkSearchDropdown && (
+                    <div className="p-2.5 bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] rounded-xl shadow-md space-y-2">
+                      <input
+                        type="text"
+                        value={searchRelatedQuery}
+                        onChange={(e) => setSearchRelatedQuery(e.target.value)}
+                        placeholder="Search note to link..."
+                        className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#332F2C] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
+                        autoFocus
+                      />
 
-                    {/* Optional Click-to-Link Suggestions */}
-                    {!searchRelatedQuery.trim() && suggestedRelatedNotes.length > 0 && (
-                      <div className="space-y-1 pb-1.5 border-b border-[#E8E2D8] dark:border-[#2F2B28]">
-                        <div className="text-[10px] font-mono uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] flex items-center gap-1 px-1">
-                          <Sparkles size={10} />
-                          <span>Saran Terkait</span>
+                      {/* Optional Click-to-Link Suggestions */}
+                      {!searchRelatedQuery.trim() && suggestedRelatedNotes.length > 0 && (
+                        <div className="space-y-1 pb-1.5 border-b border-[#E8E2D8] dark:border-[#2F2B28]">
+                          <div className="text-[10px] font-mono uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] flex items-center gap-1 px-1">
+                            <Sparkles size={10} />
+                            <span>Saran Terkait</span>
+                          </div>
+                          {suggestedRelatedNotes.map(({ note: noteItem, reason }) => (
+                            <div
+                              key={`sug-${noteItem.id}`}
+                              onClick={() => {
+                                linkRelatedNote(activeNote.id, noteItem.id);
+                                setShowLinkSearchDropdown(false);
+                                setSearchRelatedQuery('');
+                              }}
+                              className="p-1.5 rounded-lg bg-[#FAF7F2] dark:bg-[#151413] hover:bg-[#F5EFEB] dark:hover:bg-[#272422] cursor-pointer text-xs flex items-center justify-between gap-2"
+                            >
+                              <span className="font-serif truncate text-[#221F1D] dark:text-[#EDE8E1]">
+                                {noteItem.title || 'Untitled Note'}
+                              </span>
+                              <span className="text-[9px] font-mono text-[#9C9388] shrink-0">
+                                {reason === 'vector' ? 'Mirip makna' : 'Mirip konsep'}
+                              </span>
+                            </div>
+                          ))}
                         </div>
-                        {suggestedRelatedNotes.map(({ note: noteItem, reason }) => (
+                      )}
+
+                      <div className="max-h-40 overflow-y-auto space-y-1">
+                        {filteredUnlinkedNotes.length === 0 ? (
+                          <p className="text-[11px] text-[#9C9388] p-1.5 italic">No matching notes</p>
+                        ) : (
+                          filteredUnlinkedNotes.map((noteItem) => (
+                            <div
+                              key={noteItem.id}
+                              onClick={() => {
+                                linkRelatedNote(activeNote.id, noteItem.id);
+                                setShowLinkSearchDropdown(false);
+                                setSearchRelatedQuery('');
+                              }}
+                              className="p-1.5 rounded-lg hover:bg-[#F5EFEB] dark:hover:bg-[#272422] cursor-pointer text-xs flex items-center justify-between gap-2"
+                            >
+                              <span className="font-serif truncate">{noteItem.title || 'Untitled Note'}</span>
+                              <span className="text-[10px] font-mono text-[#9C9388] uppercase shrink-0">
+                                {noteItem.type}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    {combinedRelatedNotes.length === 0 && combinedRelatedFragments.length === 0 ? (
+                      <p className="text-xs text-[#9C9388] italic p-3 bg-white/50 dark:bg-[#221F1E]/50 rounded-xl border border-[#E8E2D8]/60 dark:border-[#2F2B28]/60 text-center">
+                        Belum ada catatan atau fragment terkait.
+                      </p>
+                    ) : (
+                      <>
+                        {combinedRelatedNotes.map(({ note: item, isManualOrDiscover, isFromWikilink }) => (
                           <div
-                            key={`sug-${noteItem.id}`}
-                            onClick={() => {
-                              linkRelatedNote(activeNote.id, noteItem.id);
-                              setShowLinkSearchDropdown(false);
-                              setSearchRelatedQuery('');
-                            }}
-                            className="p-1.5 rounded-lg bg-[#FAF7F2] dark:bg-[#151413] hover:bg-[#F5EFEB] dark:hover:bg-[#272422] cursor-pointer text-xs flex items-center justify-between gap-2"
+                            key={item.id}
+                            className="p-2.5 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 group"
                           >
-                            <span className="font-serif truncate text-[#221F1D] dark:text-[#EDE8E1]">
-                              {noteItem.title || 'Untitled Note'}
-                            </span>
-                            <span className="text-[9px] font-mono text-[#9C9388] shrink-0">
-                              {reason === 'vector' ? 'Mirip makna' : 'Mirip konsep'}
-                            </span>
+                            <div
+                              onClick={() => setActiveNoteId(item.id)}
+                              className="cursor-pointer flex-1 truncate"
+                              title="Jump to note"
+                            >
+                              <h5 className="font-serif text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors">
+                                {item.title || 'Untitled Note'}
+                              </h5>
+                              <span className="text-[10px] font-mono text-[#9C9388] uppercase">
+                                {item.type}
+                                {isFromWikilink ? ' · Tautan teks' : ''}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                onClick={() => setActiveNoteId(item.id)}
+                                className="p-1 text-[#9C9388] hover:text-[#9A3412]"
+                                title="Open Note"
+                              >
+                                <ArrowUpRight size={13} />
+                              </button>
+                              {isManualOrDiscover && (
+                                <button
+                                  onClick={() => unlinkRelatedNote(activeNote.id, item.id)}
+                                  className="p-1 text-[#9C9388] hover:text-red-600"
+                                  title="Unlink note"
+                                >
+                                  <X size={13} />
+                                </button>
+                              )}
+                            </div>
                           </div>
                         ))}
-                      </div>
-                    )}
 
-                    <div className="max-h-40 overflow-y-auto space-y-1">
-                      {filteredUnlinkedNotes.length === 0 ? (
-                        <p className="text-[11px] text-[#9C9388] p-1.5 italic">No matching notes</p>
-                      ) : (
-                        filteredUnlinkedNotes.map((noteItem) => (
+                        {combinedRelatedFragments.map(({ fragment: frag, isFromDiscover, isFromWikilink }) => (
                           <div
-                            key={noteItem.id}
-                            onClick={() => {
-                              linkRelatedNote(activeNote.id, noteItem.id);
-                              setShowLinkSearchDropdown(false);
-                              setSearchRelatedQuery('');
-                            }}
-                            className="p-1.5 rounded-lg hover:bg-[#F5EFEB] dark:hover:bg-[#272422] cursor-pointer text-xs flex items-center justify-between gap-2"
+                            key={frag.id}
+                            className="p-2.5 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 group"
                           >
-                            <span className="font-serif truncate">{noteItem.title || 'Untitled Note'}</span>
-                            <span className="text-[10px] font-mono text-[#9C9388] uppercase shrink-0">
-                              {noteItem.type}
+                            <div
+                              onClick={() => openFragmentDrawer(frag.id)}
+                              className="cursor-pointer flex-1 truncate"
+                              title="Open fragment"
+                            >
+                              <h5 className="font-serif text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors">
+                                {frag.title || 'Untitled Fragment'}
+                              </h5>
+                              <span className="text-[10px] font-mono text-[#9A3412] dark:text-[#EA580C] uppercase">
+                                Fragment · {frag.type}
+                                {isFromWikilink ? ' · Tautan teks' : ''}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                onClick={() => openFragmentDrawer(frag.id)}
+                                className="p-1 text-[#9C9388] hover:text-[#9A3412]"
+                                title="Open Fragment"
+                              >
+                                <ArrowUpRight size={13} />
+                              </button>
+                              {isFromDiscover && (
+                                <button
+                                  onClick={() => unlinkDiscoverConnection(activeNote.id, frag.id)}
+                                  className="p-1 text-[#9C9388] hover:text-red-600"
+                                  title="Unlink fragment"
+                                >
+                                  <X size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {backlinkNotes.length > 0 && (
+                  <div className="pt-3 border-t border-[#E8E2D8] dark:border-[#2F2B28] space-y-2">
+                    <label className="text-[11px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62] block">
+                      Disebut di ({backlinkNotes.length})
+                    </label>
+                    <div className="space-y-1.5">
+                      {backlinkNotes.map((item) => (
+                        <div
+                          key={`backlink-${item.id}`}
+                          onClick={() => setActiveNoteId(item.id)}
+                          className="p-2.5 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 group cursor-pointer"
+                        >
+                          <div className="flex-1 truncate">
+                            <h5 className="font-serif text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors">
+                              {item.title || 'Untitled Note'}
+                            </h5>
+                            <span className="text-[10px] font-mono text-[#9C9388] uppercase">
+                              {item.type} · Backlink
                             </span>
                           </div>
-                        ))
-                      )}
+                          <ArrowUpRight size={13} className="text-[#9C9388] group-hover:text-[#9A3412] shrink-0" />
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
-
-                <div className="space-y-2">
-                  {relatedNotes.length === 0 && relatedFragments.length === 0 ? (
-                    <p className="text-xs text-[#9C9388] italic p-3 bg-white/50 dark:bg-[#221F1E]/50 rounded-xl border border-[#E8E2D8]/60 dark:border-[#2F2B28]/60 text-center">
-                      Belum ada catatan atau fragment terkait.
-                    </p>
-                  ) : (
-                    <>
-                      {relatedNotes.map((item) => (
-                        <div
-                          key={item.id}
-                          className="p-2.5 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 group"
-                        >
-                          <div
-                            onClick={() => setActiveNoteId(item.id)}
-                            className="cursor-pointer flex-1 truncate"
-                            title="Jump to note"
-                          >
-                            <h5 className="font-serif text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors">
-                              {item.title}
-                            </h5>
-                            <span className="text-[10px] font-mono text-[#9C9388] uppercase">
-                              {item.type}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              onClick={() => setActiveNoteId(item.id)}
-                              className="p-1 text-[#9C9388] hover:text-[#9A3412]"
-                              title="Open Note"
-                            >
-                              <ArrowUpRight size={13} />
-                            </button>
-                            <button
-                              onClick={() => unlinkRelatedNote(activeNote.id, item.id)}
-                              className="p-1 text-[#9C9388] hover:text-red-600"
-                              title="Unlink note"
-                            >
-                              <X size={13} />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-
-                      {relatedFragments.map((frag) => (
-                        <div
-                          key={frag.id}
-                          className="p-2.5 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 group"
-                        >
-                          <div
-                            onClick={() => openFragmentDrawer(frag.id)}
-                            className="cursor-pointer flex-1 truncate"
-                            title="Open fragment"
-                          >
-                            <h5 className="font-serif text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors">
-                              {frag.title}
-                            </h5>
-                            <span className="text-[10px] font-mono text-[#9A3412] dark:text-[#EA580C] uppercase">
-                              Fragment · {frag.type}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              onClick={() => openFragmentDrawer(frag.id)}
-                              className="p-1 text-[#9C9388] hover:text-[#9A3412]"
-                              title="Open Fragment"
-                            >
-                              <ArrowUpRight size={13} />
-                            </button>
-                            <button
-                              onClick={() => unlinkDiscoverConnection(activeNote.id, frag.id)}
-                              className="p-1 text-[#9C9388] hover:text-red-600"
-                              title="Unlink fragment"
-                            >
-                              <X size={13} />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </>
-                  )}
-                </div>
               </div>
             )}
           </div>
@@ -1760,7 +2204,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                       : 'text-[#6B635B] dark:text-[#A8A196]'
                   }`}
                 >
-                  Related ({relatedNotes.length + relatedFragments.length})
+                  Related ({totalRelatedCount})
                 </button>
               </div>
             </div>
@@ -2023,153 +2467,192 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   </div>
                 </div>
               ) : (
-                /* TAB 2: RELATED (Single combined list with full drawer scroll space) */
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-mono uppercase tracking-wider text-[#9C9388]">
-                      Related ({relatedNotes.length + relatedFragments.length})
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setShowLinkSearchDropdown((prev) => !prev)}
-                      className="text-xs text-[#9A3412] dark:text-[#EA580C] hover:underline flex items-center gap-1 font-medium"
-                    >
-                      <Plus size={12} />
-                      <span>Link Note</span>
-                    </button>
-                  </div>
+                /* TAB 2: RELATED (Option A: Deduplicated Manual/Discover/Outgoing Wikilinks + Backlinks) */
+                <div className="space-y-4">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-mono uppercase tracking-wider text-[#9C9388]">
+                        Terkait ({combinedRelatedNotes.length + combinedRelatedFragments.length})
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setShowLinkSearchDropdown((prev) => !prev)}
+                        className="text-xs text-[#9A3412] dark:text-[#EA580C] hover:underline flex items-center gap-1 font-medium"
+                      >
+                        <Plus size={12} />
+                        <span>Link Note</span>
+                      </button>
+                    </div>
 
-                  {showLinkSearchDropdown && (
-                    <div className="p-2.5 bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] rounded-xl space-y-2">
-                      <input
-                        type="text"
-                        value={searchRelatedQuery}
-                        onChange={(e) => setSearchRelatedQuery(e.target.value)}
-                        placeholder="Search note to link..."
-                        className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#332F2C] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
-                      />
+                    {showLinkSearchDropdown && (
+                      <div className="p-2.5 bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] rounded-xl space-y-2">
+                        <input
+                          type="text"
+                          value={searchRelatedQuery}
+                          onChange={(e) => setSearchRelatedQuery(e.target.value)}
+                          placeholder="Search note to link..."
+                          className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#332F2C] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
+                        />
 
-                      {!searchRelatedQuery.trim() && suggestedRelatedNotes.length > 0 && (
-                        <div className="space-y-1 pb-1.5 border-b border-[#E8E2D8] dark:border-[#2F2B28]">
-                          <div className="text-[10px] font-mono uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] flex items-center gap-1 px-1">
-                            <Sparkles size={10} />
-                            <span>Saran Terkait</span>
+                        {!searchRelatedQuery.trim() && suggestedRelatedNotes.length > 0 && (
+                          <div className="space-y-1 pb-1.5 border-b border-[#E8E2D8] dark:border-[#2F2B28]">
+                            <div className="text-[10px] font-mono uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] flex items-center gap-1 px-1">
+                              <Sparkles size={10} />
+                              <span>Saran Terkait</span>
+                            </div>
+                            {suggestedRelatedNotes.map(({ note: noteItem, reason }) => (
+                              <div
+                                key={`m-sug-${noteItem.id}`}
+                                onClick={() => {
+                                  linkRelatedNote(activeNote.id, noteItem.id);
+                                  setShowLinkSearchDropdown(false);
+                                  setSearchRelatedQuery('');
+                                }}
+                                className="p-1.5 rounded-lg bg-[#FAF7F2] dark:bg-[#151413] text-xs flex items-center justify-between gap-2"
+                              >
+                                <span className="font-serif truncate text-[#221F1D] dark:text-[#EDE8E1]">
+                                  {noteItem.title || 'Untitled Note'}
+                                </span>
+                                <span className="text-[9px] font-mono text-[#9C9388] shrink-0">
+                                  {reason === 'vector' ? 'Mirip makna' : 'Mirip konsep'}
+                                </span>
+                              </div>
+                            ))}
                           </div>
-                          {suggestedRelatedNotes.map(({ note: noteItem, reason }) => (
+                        )}
+
+                        <div className="max-h-40 overflow-y-auto space-y-1">
+                          {filteredUnlinkedNotes.length === 0 ? (
+                            <p className="text-[11px] text-[#9C9388] p-1.5 italic">No matching notes</p>
+                          ) : (
+                            filteredUnlinkedNotes.map((noteItem) => (
+                              <div
+                                key={`m-opt-${noteItem.id}`}
+                                onClick={() => {
+                                  linkRelatedNote(activeNote.id, noteItem.id);
+                                  setShowLinkSearchDropdown(false);
+                                  setSearchRelatedQuery('');
+                                }}
+                                className="p-1.5 rounded-lg hover:bg-[#F5EFEB] dark:hover:bg-[#272422] text-xs flex items-center justify-between gap-2"
+                              >
+                                <span className="font-serif truncate">{noteItem.title || 'Untitled Note'}</span>
+                                <span className="text-[10px] font-mono text-[#9C9388] uppercase shrink-0">
+                                  {noteItem.type}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      {combinedRelatedNotes.length === 0 && combinedRelatedFragments.length === 0 ? (
+                        <p className="text-xs text-[#9C9388] italic p-3 bg-white/50 dark:bg-[#221F1E]/50 rounded-xl border border-[#E8E2D8]/60 dark:border-[#2F2B28]/60 text-center">
+                          Belum ada catatan atau fragment terkait.
+                        </p>
+                      ) : (
+                        <>
+                          {combinedRelatedNotes.map(({ note: item, isManualOrDiscover, isFromWikilink }) => (
                             <div
-                              key={`m-sug-${noteItem.id}`}
-                              onClick={() => {
-                                linkRelatedNote(activeNote.id, noteItem.id);
-                                setShowLinkSearchDropdown(false);
-                                setSearchRelatedQuery('');
-                              }}
-                              className="p-1.5 rounded-lg bg-[#FAF7F2] dark:bg-[#151413] text-xs flex items-center justify-between gap-2"
+                              key={item.id}
+                              className="p-2.5 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 text-xs"
                             >
-                              <span className="font-serif truncate text-[#221F1D] dark:text-[#EDE8E1]">
-                                {noteItem.title || 'Untitled Note'}
-                              </span>
-                              <span className="text-[9px] font-mono text-[#9C9388] shrink-0">
-                                {reason === 'vector' ? 'Mirip makna' : 'Mirip konsep'}
-                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveNoteId(item.id);
+                                  setShowMobileInspector(false);
+                                }}
+                                className="text-left flex-1 truncate"
+                              >
+                                <span className="font-serif block truncate text-[#221F1D] dark:text-[#EDE8E1]">
+                                  {item.title || 'Untitled Note'}
+                                </span>
+                                <span className="text-[10px] font-mono text-[#9C9388] uppercase">
+                                  {item.type}
+                                  {isFromWikilink ? ' · Tautan teks' : ''}
+                                </span>
+                              </button>
+                              {isManualOrDiscover && (
+                                <button
+                                  type="button"
+                                  onClick={() => unlinkRelatedNote(activeNote.id, item.id)}
+                                  className="p-1 text-[#9C9388] hover:text-red-600 shrink-0"
+                                >
+                                  <X size={13} />
+                                </button>
+                              )}
                             </div>
                           ))}
-                        </div>
-                      )}
 
-                      <div className="max-h-40 overflow-y-auto space-y-1">
-                        {filteredUnlinkedNotes.length === 0 ? (
-                          <p className="text-[11px] text-[#9C9388] p-1.5 italic">No matching notes</p>
-                        ) : (
-                          filteredUnlinkedNotes.map((noteItem) => (
+                          {combinedRelatedFragments.map(({ fragment: frag, isFromDiscover, isFromWikilink }) => (
                             <div
-                              key={`m-opt-${noteItem.id}`}
-                              onClick={() => {
-                                linkRelatedNote(activeNote.id, noteItem.id);
-                                setShowLinkSearchDropdown(false);
-                                setSearchRelatedQuery('');
-                              }}
-                              className="p-1.5 rounded-lg hover:bg-[#F5EFEB] dark:hover:bg-[#272422] text-xs flex items-center justify-between gap-2"
+                              key={frag.id}
+                              className="p-2.5 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 text-xs"
                             >
-                              <span className="font-serif truncate">{noteItem.title || 'Untitled Note'}</span>
-                              <span className="text-[10px] font-mono text-[#9C9388] uppercase shrink-0">
-                                {noteItem.type}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowMobileInspector(false);
+                                  openFragmentDrawer(frag.id);
+                                }}
+                                className="text-left flex-1 truncate"
+                              >
+                                <span className="font-serif block truncate text-[#221F1D] dark:text-[#EDE8E1]">
+                                  {frag.title || 'Untitled Fragment'}
+                                </span>
+                                <span className="text-[10px] font-mono text-[#9A3412] dark:text-[#EA580C] uppercase">
+                                  Fragment · {frag.type}
+                                  {isFromWikilink ? ' · Tautan teks' : ''}
+                                </span>
+                              </button>
+                              {isFromDiscover && (
+                                <button
+                                  type="button"
+                                  onClick={() => unlinkDiscoverConnection(activeNote.id, frag.id)}
+                                  className="p-1 text-[#9C9388] hover:text-red-600 shrink-0"
+                                >
+                                  <X size={13} />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {backlinkNotes.length > 0 && (
+                    <div className="pt-3 border-t border-[#E8E2D8] dark:border-[#2F2B28] space-y-2">
+                      <label className="text-[11px] font-mono uppercase tracking-wider text-[#9C9388] block">
+                        Disebut di ({backlinkNotes.length})
+                      </label>
+                      <div className="space-y-1.5">
+                        {backlinkNotes.map((item) => (
+                          <button
+                            key={`m-backlink-${item.id}`}
+                            type="button"
+                            onClick={() => {
+                              setActiveNoteId(item.id);
+                              setShowMobileInspector(false);
+                            }}
+                            className="w-full text-left p-2.5 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex-1 truncate">
+                              <span className="font-serif block truncate text-[#221F1D] dark:text-[#EDE8E1]">
+                                {item.title || 'Untitled Note'}
+                              </span>
+                              <span className="text-[10px] font-mono text-[#9C9388] uppercase">
+                                {item.type} · Backlink
                               </span>
                             </div>
-                          ))
-                        )}
+                            <ArrowUpRight size={13} className="text-[#9C9388] shrink-0" />
+                          </button>
+                        ))}
                       </div>
                     </div>
                   )}
-
-                  <div className="space-y-1.5">
-                    {relatedNotes.length === 0 && relatedFragments.length === 0 ? (
-                      <p className="text-xs text-[#9C9388] italic p-3 bg-white/50 dark:bg-[#221F1E]/50 rounded-xl border border-[#E8E2D8]/60 dark:border-[#2F2B28]/60 text-center">
-                        Belum ada catatan atau fragment terkait.
-                      </p>
-                    ) : (
-                      <>
-                        {relatedNotes.map((item) => (
-                          <div
-                            key={item.id}
-                            className="p-2.5 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 text-xs"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActiveNoteId(item.id);
-                                setShowMobileInspector(false);
-                              }}
-                              className="text-left flex-1 truncate"
-                            >
-                              <span className="font-serif block truncate text-[#221F1D] dark:text-[#EDE8E1]">
-                                {item.title}
-                              </span>
-                              <span className="text-[10px] font-mono text-[#9C9388] uppercase">
-                                {item.type}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => unlinkRelatedNote(activeNote.id, item.id)}
-                              className="p-1 text-[#9C9388] hover:text-red-600 shrink-0"
-                            >
-                              <X size={13} />
-                            </button>
-                          </div>
-                        ))}
-
-                        {relatedFragments.map((frag) => (
-                          <div
-                            key={frag.id}
-                            className="p-2.5 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 text-xs"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowMobileInspector(false);
-                                openFragmentDrawer(frag.id);
-                              }}
-                              className="text-left flex-1 truncate"
-                            >
-                              <span className="font-serif block truncate text-[#221F1D] dark:text-[#EDE8E1]">
-                                {frag.title}
-                              </span>
-                              <span className="text-[10px] font-mono text-[#9A3412] dark:text-[#EA580C] uppercase">
-                                Fragment · {frag.type}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => unlinkDiscoverConnection(activeNote.id, frag.id)}
-                              className="p-1 text-[#9C9388] hover:text-red-600 shrink-0"
-                            >
-                              <X size={13} />
-                            </button>
-                          </div>
-                        ))}
-                      </>
-                    )}
-                  </div>
                 </div>
               )}
             </div>
@@ -2227,8 +2710,67 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
         </div>
       )}
 
-      {/* Slash Command Menu (/...) */}
+      {/* Wikilink Autocomplete Menu ([[...) */}
       {!showAiSheet && (
+        <WikilinkMenu
+          trigger={wikilinkTrigger}
+          notes={notes}
+          fragments={fragments}
+          currentNoteId={activeNote.id}
+          onSelect={handleWikilinkSelect}
+          onClose={() => setWikilinkTrigger(null)}
+        />
+      )}
+
+      {/* Active Wikilink Quick Action Popover */}
+      {activeWikilinkPopover && !showAiSheet && (
+        <div
+          style={{
+            left:
+              typeof window !== 'undefined'
+                ? Math.max(12, Math.min(activeWikilinkPopover.coords.left, window.innerWidth - 280))
+                : activeWikilinkPopover.coords.left,
+            top:
+              typeof window !== 'undefined' && activeWikilinkPopover.coords.bottom > window.innerHeight - 90
+                ? Math.max(58, activeWikilinkPopover.coords.top - 44)
+                : activeWikilinkPopover.coords.bottom + 6,
+          }}
+          onMouseDown={(e) => e.preventDefault()}
+          className="fixed z-40 max-w-[min(20rem,calc(100vw-1.5rem))] px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] shadow-xl flex items-center gap-2 animate-in fade-in duration-100"
+        >
+          {activeWikilinkPopover.kind === 'fragment' ? (
+            <Feather size={13} className="text-[#9A3412] dark:text-[#EA580C] shrink-0" />
+          ) : (
+            <BookOpen size={13} className="text-[#6B635B] dark:text-[#A8A196] shrink-0" />
+          )}
+          <span className="font-serif text-xs text-[#221F1D] dark:text-[#EDE8E1] truncate max-w-[140px]">
+            {activeWikilinkPopover.title}
+          </span>
+          <button
+            type="button"
+            onClick={() => handleOpenWikilinkTarget(activeWikilinkPopover.kind, activeWikilinkPopover.id)}
+            className="px-2 py-1 rounded-lg bg-[#9A3412] dark:bg-[#EA580C] text-white text-[11px] font-medium hover:bg-[#78280E] dark:hover:bg-[#C2410C] transition-colors flex items-center gap-1 shrink-0"
+          >
+            <span>Buka</span>
+            <ArrowUpRight size={11} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              editor.chain().focus().extendMarkRange('link').unsetLink().run();
+              setActiveWikilinkPopover(null);
+            }}
+            className="p-1 rounded-lg text-[#9C9388] hover:text-red-600 hover:bg-[#F5EFEB] dark:hover:bg-[#272422] transition-colors shrink-0"
+            title="Lepas tautan wikilink"
+            aria-label="Lepas tautan"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {/* Slash Command Menu (/...) */}
+      {!showAiSheet && !wikilinkTrigger && (
         <SlashCommandMenu
           trigger={slashTrigger}
           onSelect={handleSlashSelect}

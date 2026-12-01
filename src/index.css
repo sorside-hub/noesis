@@ -226,3 +226,22 @@
   border-top: 1px solid var(--border-subtle);
   margin: 1.75em 0;
 }
+
+/* Editorial Wikilinks (noesis://note/... & noesis://fragment/...) */
+.tiptap a[href^="noesis://"] {
+  color: var(--accent-terracotta);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  background-color: color-mix(in srgb, var(--accent-terracotta) 7%, transparent);
+  padding: 0.05em 0.28em;
+  border-radius: 0.3rem;
+  cursor: pointer;
+  transition: background-color 150ms ease, text-decoration-color 150ms ease;
+}
+
+.tiptap a[href^="noesis://"]:hover {
+  background-color: color-mix(in srgb, var(--accent-terracotta) 14%, transparent);
+}
+

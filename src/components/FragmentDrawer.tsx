@@ -26,9 +26,11 @@ import { useScrollRestoration } from '../hooks/useScrollRestoration';
 import {
   collectWorkspaceTags,
   requestSuggestTags,
+  requestSuggestTitle,
   MAX_AI_TAGS_PER_ITEM,
 } from '../lib/discoverAi';
 import { TagSuggestionsPanel } from './TagSuggestionsPanel';
+import { hasWikilinkToTarget } from '../lib/wikilinks';
 
 export const FragmentDrawer: React.FC = () => {
   const {
@@ -76,6 +78,7 @@ export const FragmentDrawer: React.FC = () => {
   const [tagSuggestError, setTagSuggestError] = useState<string | null>(null);
   const [tagSuggestResult, setTagSuggestResult] = useState<TagSuggestionResult | null>(null);
   const [pendingTagSuggestions, setPendingTagSuggestions] = useState<string[]>([]);
+  const [isCapturing, setIsCapturing] = useState(false);
 
   const drawerSessionKey = `${isFragmentDrawerOpen}:${activeFragmentId || 'new'}`;
   const drawerSessionKeyRef = useRef(drawerSessionKey);
@@ -170,6 +173,7 @@ export const FragmentDrawer: React.FC = () => {
     setTagSuggestError(null);
     setTagSuggestResult(null);
     setPendingTagSuggestions([]);
+    setIsCapturing(false);
     // Intentionally depend on [activeFragmentId, isFragmentDrawerOpen] (not [activeFragment])
     // so live typing or background sync updates never overwrite cursor / input state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -212,6 +216,13 @@ export const FragmentDrawer: React.FC = () => {
       }
     }
   }
+
+  const backlinkNotes =
+    !isCreateMode && activeFragment
+      ? notes.filter(
+          (n) => !n.archived && hasWikilinkToTarget(n.content, 'fragment', activeFragment.id)
+        )
+      : [];
 
   const categories: { id: FragmentType; label: string; icon: React.ComponentType<{ size?: number; className?: string }> }[] = [
     { id: 'thought', label: 'Thought', icon: Feather },
@@ -349,14 +360,58 @@ export const FragmentDrawer: React.FC = () => {
   };
 
   // Submit in Create Mode
-  const handleCreateSubmit = (e?: React.FormEvent) => {
+  const handleCreateSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!title.trim() && !content.trim()) return;
+    if (isCapturing || isSavedNotice) return;
+
+    const trimmedTitle = title.trim();
+    const trimmedContent = content.trim();
+    if (!trimmedTitle && !trimmedContent) return;
+
+    let resolvedTitle = trimmedTitle;
+    const requestKey = drawerSessionKeyRef.current;
+
+    if (!resolvedTitle) {
+      const canAutoTitle =
+        trimmedContent.length >= 6 &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+      if (canAutoTitle) {
+        setIsCapturing(true);
+        try {
+          const res = await requestSuggestTitle({
+            kind: 'fragment',
+            content: trimmedContent,
+            source: source.trim() || undefined,
+            itemType: selectedType,
+            tags: tagsList,
+          });
+
+          if (drawerSessionKeyRef.current !== requestKey) return;
+
+          if (res.title?.trim()) {
+            resolvedTitle = res.title.trim();
+            setTitle(resolvedTitle);
+          }
+        } catch {
+          // Fail gracefully to Untitled Fragment if AI or network is unavailable
+        } finally {
+          if (drawerSessionKeyRef.current === requestKey) {
+            setIsCapturing(false);
+          }
+        }
+      }
+
+      if (drawerSessionKeyRef.current !== requestKey) return;
+      if (!resolvedTitle) {
+        resolvedTitle = 'Untitled Fragment';
+      }
+    }
 
     createFragment({
       type: selectedType,
-      title: title.trim() || 'Untitled Fragment',
-      content: content.trim(),
+      title: resolvedTitle,
+      content: trimmedContent,
       tags: tagsList.length > 0 ? tagsList : ['fragment'],
       source: source.trim() || undefined,
     });
@@ -389,7 +444,7 @@ export const FragmentDrawer: React.FC = () => {
     <div
       className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs transition-opacity animate-in fade-in duration-200"
       onClick={() => {
-        if (!isPromoting) closeFragmentDrawer();
+        if (!isPromoting && !isCapturing) closeFragmentDrawer();
       }}
     >
       <div
@@ -412,8 +467,9 @@ export const FragmentDrawer: React.FC = () => {
 
             <button
               type="button"
+              disabled={isCapturing}
               onClick={closeFragmentDrawer}
-              className="p-1.5 rounded-lg text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#ECE4DC] dark:hover:bg-[#272422] transition-colors"
+              className="p-1.5 rounded-lg text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#ECE4DC] dark:hover:bg-[#272422] disabled:opacity-50 transition-colors"
               title="Close"
             >
               <X size={18} />
@@ -546,7 +602,11 @@ export const FragmentDrawer: React.FC = () => {
               onChange={(e) => handleTitleChange(e.target.value)}
               onBlur={handleFieldBlur}
               className="w-full font-serif text-xl sm:text-2xl font-medium text-[#221F1D] dark:text-[#EDE8E1] placeholder:text-[#9C9388]/65 dark:placeholder:text-[#736C62] bg-transparent border-none focus:outline-none py-0.5"
-              placeholder={isCreateMode ? 'Title or first line...' : 'Untitled Fragment...'}
+              placeholder={
+                isCreateMode
+                  ? 'Title (opsional — terisi otomatis saat Capture)...'
+                  : 'Untitled Fragment...'
+              }
             />
 
             <div className="h-px w-full bg-[#E8E2D8]/80 dark:bg-[#2F2B28]" />
@@ -657,7 +717,7 @@ export const FragmentDrawer: React.FC = () => {
             <div className="pt-3 border-t border-[#E8E2D8] dark:border-[#2F2B28] space-y-2">
               <label className="text-[11px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62] flex items-center gap-1.5">
                 <GitBranch size={12} className="text-[#9A3412] dark:text-[#EA580C]" />
-                <span>Related ({connectedItems.length})</span>
+                <span>Related ({connectedItems.length + backlinkNotes.length})</span>
               </label>
 
               {connectedItems.length === 0 ? (
@@ -724,6 +784,32 @@ export const FragmentDrawer: React.FC = () => {
                   ))}
                 </div>
               )}
+
+              {backlinkNotes.length > 0 && (
+                <div className="pt-2 space-y-1.5">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                    Disebut di Catatan ({backlinkNotes.length})
+                  </div>
+                  {backlinkNotes.map((noteItem) => (
+                    <button
+                      key={`frag-backlink-${noteItem.id}`}
+                      type="button"
+                      onClick={() => openNoteFromFragment(noteItem.id)}
+                      className="w-full p-2 sm:p-2.5 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 group text-left"
+                    >
+                      <div className="flex-1 min-w-0">
+                        <div className="font-serif text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors">
+                          {noteItem.title || 'Untitled Note'}
+                        </div>
+                        <span className="text-[10px] font-mono text-[#9C9388] uppercase">
+                          Note · {noteItem.type} · Backlink
+                        </span>
+                      </div>
+                      <ArrowUpRight size={13} className="text-[#9C9388] group-hover:text-[#9A3412] shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -778,8 +864,9 @@ export const FragmentDrawer: React.FC = () => {
           <div className="px-3.5 sm:px-5 py-2.5 sm:py-3.5 border-t border-[#E8E2D8] dark:border-[#2F2B28] bg-[#F5EFEB]/50 dark:bg-[#1E1C1A] flex items-center justify-between shrink-0">
             <button
               type="button"
+              disabled={isCapturing}
               onClick={closeFragmentDrawer}
-              className="px-3 py-2 text-xs text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] transition-colors"
+              className="px-3 py-2 text-xs text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] disabled:opacity-50 transition-colors"
             >
               Cancel
             </button>
@@ -787,10 +874,15 @@ export const FragmentDrawer: React.FC = () => {
             <button
               type="button"
               onClick={() => handleCreateSubmit()}
-              disabled={!title.trim() && !content.trim()}
+              disabled={isCapturing || isSavedNotice || (!title.trim() && !content.trim())}
               className="px-4 py-2 rounded-xl bg-[#9A3412] dark:bg-[#EA580C] text-white text-xs font-medium hover:bg-[#78280E] dark:hover:bg-[#C2410C] disabled:opacity-50 transition-colors shadow-xs flex items-center gap-1.5"
             >
-              {isSavedNotice ? (
+              {isCapturing ? (
+                <>
+                  <Loader2 size={14} className="animate-spin" />
+                  <span>Menyusun judul...</span>
+                </>
+              ) : isSavedNotice ? (
                 <>
                   <Check size={14} />
                   <span>Captured!</span>

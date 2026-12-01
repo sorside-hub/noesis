@@ -14,9 +14,10 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { AuthScreen } from './components/AuthScreen';
 import { SafetyConfirmModal } from './components/SafetyConfirmModal';
+import { QuickJumpModal } from './components/QuickJumpModal';
 import { useVirtualKeyboardOpen } from './hooks/useVirtualKeyboardOpen';
 import { useBackOverlay } from './hooks/useBackOverlay';
-import { Menu, Sun, Moon, Monitor, Settings as SettingsIcon, Loader2, CheckCircle2 } from 'lucide-react';
+import { Menu, Search, Sun, Moon, Monitor, Settings as SettingsIcon, Loader2, CheckCircle2 } from 'lucide-react';
 
 const WorkspaceShell: React.FC = () => {
   const {
@@ -34,6 +35,9 @@ const WorkspaceShell: React.FC = () => {
     closeSafetyModal,
     createNote,
     openFragmentDrawer,
+    isQuickJumpOpen,
+    openQuickJump,
+    closeQuickJump,
   } = useNoesis();
   useVirtualKeyboardOpen();
 
@@ -65,6 +69,19 @@ const WorkspaceShell: React.FC = () => {
       openFragmentDrawer(null);
     }
   }, [authLoading, authUser, offlineBypass, createNote, openFragmentDrawer]);
+
+  useEffect(() => {
+    if (authLoading || (!authUser && !offlineBypass)) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (isQuickJumpOpen) closeQuickJump();
+        else openQuickJump();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authLoading, authUser, offlineBypass, isQuickJumpOpen, openQuickJump, closeQuickJump]);
 
   const cycleTheme = () => {
     if (theme === 'light') setTheme('dark');
@@ -133,6 +150,15 @@ const WorkspaceShell: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={openQuickJump}
+                className="p-1.5 rounded-lg text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#ECE4DC] dark:hover:bg-[#272422] transition-colors"
+                aria-label="Quick Jump"
+                title="Quick Jump"
+              >
+                <Search size={18} />
+              </button>
               <button
                 onClick={cycleTheme}
                 className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#272422] transition-colors text-[11px] font-medium whitespace-nowrap"
@@ -209,6 +235,9 @@ const WorkspaceShell: React.FC = () => {
         )}
         {/* Safety Confirmation Modal (Offline Logout / Wipe Local / Reset) */}
         <SafetyConfirmModal />
+
+        {/* Global Quick Jump Palette */}
+        <QuickJumpModal />
       </div>
     </div>
   );

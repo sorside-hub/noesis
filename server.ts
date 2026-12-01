@@ -11,6 +11,7 @@ import {
   analyzeConnectionWithGemini,
   summarizeClusterWithGemini,
   suggestTagsWithGemini,
+  suggestTitleWithGemini,
   assistWritingWithGemini,
   generateProjectOutlineWithGemini,
   askNoesisWithGemini,
@@ -141,6 +142,20 @@ async function startServer() {
       return res.status(err?.status || 500).json({
         success: false,
         error: err?.message || 'Gagal membuat saran tag AI.',
+      });
+    }
+  });
+
+  // 4b. AI TITLE SUGGESTION ENDPOINT (Notes & Fragments)
+  app.post('/api/ai/suggest-title', async (req: Request, res: Response) => {
+    try {
+      const payload = await suggestTitleWithGemini(process.env.GEMINI_API_KEY, req.body);
+      return res.json(payload);
+    } catch (err: any) {
+      console.error('Error in /api/ai/suggest-title:', err);
+      return res.status(err?.status || 500).json({
+        success: false,
+        error: err?.message || 'Gagal membuat judul otomatis.',
       });
     }
   });

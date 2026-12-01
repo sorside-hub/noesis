@@ -20,6 +20,7 @@ import {
   LogOut,
   LogIn,
   Trash2,
+  Search,
 } from 'lucide-react';
 
 export const Sidebar: React.FC = () => {
@@ -40,6 +41,7 @@ export const Sidebar: React.FC = () => {
     exitOfflineMode,
     requestSignOut,
     requestWipeLocalExit,
+    openQuickJump,
   } = useNoesis();
 
   const userEmail = authUser?.email || 'Mode Lokal (Offline)';
@@ -75,6 +77,16 @@ export const Sidebar: React.FC = () => {
             className="w-10 h-10 rounded-xl bg-[#9A3412] text-white hover:bg-[#78280E] flex items-center justify-center shadow-xs transition-colors"
           >
             <Feather size={18} />
+          </button>
+
+          <button
+            type="button"
+            onClick={openQuickJump}
+            title="Quick Jump (Ctrl+K)"
+            aria-label="Quick Jump"
+            className="w-10 h-10 rounded-xl border border-[#E8E2D8] dark:border-[#332F2C] bg-[#FAF7F2] dark:bg-[#221F1E] text-[#6B635B] dark:text-[#A8A196] hover:text-[#9A3412] dark:hover:text-[#EA580C] hover:bg-white dark:hover:bg-[#272422] flex items-center justify-center transition-colors"
+          >
+            <Search size={17} />
           </button>
  
           <nav className="flex flex-col items-center gap-1.5 mt-2 w-full px-2">
@@ -187,6 +199,21 @@ export const Sidebar: React.FC = () => {
             <Feather size={15} />
           </button>
         </div>
+
+        {/* Quick Jump Trigger */}
+        <button
+          type="button"
+          onClick={openQuickJump}
+          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2]/80 dark:bg-[#1E1C1A] text-xs text-[#6B635B] dark:text-[#A8A196] hover:border-[#9A3412]/50 dark:hover:border-[#EA580C]/50 hover:text-[#221F1D] dark:hover:text-[#EDE8E1] transition-colors"
+        >
+          <span className="flex items-center gap-2 truncate">
+            <Search size={14} className="text-[#9C9388] shrink-0" />
+            <span>Quick Jump...</span>
+          </span>
+          <span className="hidden md:inline text-[10px] font-mono text-[#9C9388] dark:text-[#736C62] shrink-0">
+            Ctrl+K
+          </span>
+        </button>
 
         {/* Primary Views Navigation */}
         <div className="flex flex-col gap-1">

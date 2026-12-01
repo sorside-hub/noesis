@@ -1291,3 +1291,150 @@ ${focusSection}${
   };
 }
 
+const cleanGeneratedTitle = (raw: string): string => {
+  let title = String(raw || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Remove leading markdown heading symbols or list prefixes
+  title = title.replace(/^#+\s*/, '').replace(/^[-*•]\s*/, '').trim();
+
+  // Remove wrapping quotes/guillemets if the model returned them
+  if (
+    (title.startsWith('"') && title.endsWith('"')) ||
+    (title.startsWith("'") && title.endsWith("'")) ||
+    (title.startsWith('“') && title.endsWith('”')) ||
+    (title.startsWith('«') && title.endsWith('»'))
+  ) {
+    title = title.slice(1, -1).trim();
+  }
+
+  // Strip trailing period unless abbreviation-like ellipsis
+  if (title.endsWith('.') && !title.endsWith('...')) {
+    title = title.slice(0, -1).trim();
+  }
+
+  if (title.length > 90) {
+    title = title.slice(0, 90).trim().replace(/[,;:\-–—]+$/, '').trim();
+  }
+
+  return title;
+};
+
+export async function suggestTitleWithGemini(
+  apiKey: string | undefined,
+  body: {
+    kind?: 'note' | 'fragment';
+    content?: string;
+    currentTitle?: string;
+    source?: string;
+    itemType?: string;
+    tags?: string[];
+  }
+) {
+  const {
+    kind = 'note',
+    content = '',
+    currentTitle = '',
+    source = '',
+    itemType = 'thought',
+    tags = [],
+  } = body || {};
+
+  const { text: excerptedContent, sampled, contentLength } = buildSmartTaggingExcerpt(
+    String(content || '')
+  );
+
+  if (excerptedContent.trim().length < 6) {
+    throw new DiscoverApiError(
+      'Tulis isi catatan terlebih dahulu (minimal beberapa kata) agar AI bisa membuat judul yang akurat.',
+      400
+    );
+  }
+
+  const cleanCurrentTitle = String(currentTitle || '').trim();
+  const hasMeaningfulCurrentTitle =
+    cleanCurrentTitle.length > 0 &&
+    !/^untitled(\s+(note|fragment))?$/i.test(cleanCurrentTitle);
+
+  const cleanSource = String(source || '').trim();
+  const cleanTags = Array.isArray(tags)
+    ? tags.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 8)
+    : [];
+
+  const prompt = `Buatkan SATU judul terbaik yang ringkas, spesifik, dan akurat untuk ${
+    kind === 'fragment' ? 'Fragment' : 'Catatan'
+  } berikut.
+
+METADATA:
+- Jenis: ${kind === 'fragment' ? 'Fragment' : 'Catatan'} (${itemType})
+${cleanSource ? `- Sumber: ${cleanSource}\n` : ''}${
+    cleanTags.length > 0 ? `- Tag: ${cleanTags.join(', ')}\n` : ''
+  }${
+    hasMeaningfulCurrentTitle
+      ? `- Judul saat ini (user menekan tombol generate ulang — berikan alternatif sudut/formulasi judul yang segar dan lebih tajam, jangan mengulang persis): "${cleanCurrentTitle}"\n`
+      : ''
+  }
+ISI ${sampled ? '(Ringkasan Pintar dari catatan panjang)' : '(Lengkap)'}:
+${excerptedContent}
+
+ATURAN KETAT JUDUL:
+1. Ikuti bahasa utama isi teks (jika teks berbahasa Indonesia buat judul Bahasa Indonesia yang alami; jika bahasa Inggris buat judul Bahasa Inggris).
+2. Panjang ideal 3–9 kata (maksimal 80 karakter), langsung merangkum inti gagasan, observasi, atau argumen utama secara konkret — hindari judul klise/terlalu umum seperti "Catatan Hari Ini", "Refleksi Pribadi", atau "Pemikiran Baru".
+3. Jangan gunakan tanda kutip di awal/akhir, jangan pakai format Markdown (#, **), dan jangan akhiri dengan tanda titik.
+4. Kembalikan hanya satu judul final paling kuat.`;
+
+  const { data: result, modelUsed, fallbackUsed, aiTrace } = await callGeminiWithDelayedRetry(
+    apiKey,
+    async (ai, model, isFallback) => {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'Kamu adalah editor pengetahuan pribadi di Noesis. Tugasmu merumuskan satu judul catatan yang ringkas, jernih, spesifik, dan memikat tanpa clickbait.',
+          responseMimeType: 'application/json',
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.MINIMAL,
+          },
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: {
+                type: Type.STRING,
+                description: 'Satu judul ringkas (3-9 kata, tanpa tanda kutip atau titik akhir).',
+              },
+            },
+            required: ['title'],
+          },
+        },
+      });
+
+      const text = response.text?.trim();
+      if (!text) {
+        throw new Error('Model mengembalikan respons kosong.');
+      }
+      return JSON.parse(text);
+    }
+  );
+
+  const generatedTitle = cleanGeneratedTitle(result?.title || '');
+  if (!generatedTitle) {
+    throw new DiscoverApiError('AI belum berhasil menyusun judul. Coba ulangi.', 502);
+  }
+
+  return {
+    success: true,
+    modelUsed,
+    fallbackUsed,
+    aiTrace,
+    result: {
+      title: generatedTitle,
+      sampled,
+      contentLength,
+    },
+  };
+}
+
+

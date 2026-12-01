@@ -15,6 +15,7 @@ import {
   ProjectOutlineResult,
   CopilotContextAttachment,
   AskNoesisResult,
+  AiExecutionTrace,
 } from '../types';
 import { cleanTextForEmbedding } from './cloudflareEmbedding';
 import { VectorMapResult } from './supabase';
@@ -726,6 +727,39 @@ export const requestSuggestTags = async (payload: {
 
   return {
     ...json.result,
+    modelUsed: json.modelUsed,
+    fallbackUsed: json.fallbackUsed,
+    aiTrace: json.aiTrace,
+  };
+};
+
+export interface TitleSuggestionResult {
+  title: string;
+  sampled?: boolean;
+  contentLength?: number;
+  modelUsed?: string;
+  fallbackUsed?: boolean;
+  aiTrace?: AiExecutionTrace;
+}
+
+export const requestSuggestTitle = async (payload: {
+  kind: 'note' | 'fragment';
+  content: string;
+  currentTitle?: string;
+  source?: string;
+  itemType?: string;
+  tags?: string[];
+}): Promise<TitleSuggestionResult> => {
+  const json = await postAiJson<any>(
+    '/api/ai/suggest-title',
+    payload,
+    'Gagal membuat judul otomatis.'
+  );
+
+  return {
+    title: String(json?.result?.title || '').trim(),
+    sampled: Boolean(json?.result?.sampled),
+    contentLength: typeof json?.result?.contentLength === 'number' ? json.result.contentLength : undefined,
     modelUsed: json.modelUsed,
     fallbackUsed: json.fallbackUsed,
     aiTrace: json.aiTrace,

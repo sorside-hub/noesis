@@ -10,6 +10,7 @@ import { cleanTextForEmbedding } from '../../lib/cloudflareEmbedding';
 import { useVirtualKeyboardOpen } from '../../hooks/useVirtualKeyboardOpen';
 import { useBackOverlay } from '../../hooks/useBackOverlay';
 import { createTiptapClipboardProps } from '../../lib/tiptapClipboard';
+import { isWikilinkAllowedUri } from '../../lib/wikilinks';
 import {
   Bold,
   Italic,
@@ -128,6 +129,8 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
       Underline,
       Link.configure({
         openOnClick: false,
+        protocols: ['noesis'],
+        isAllowedUri: (url, ctx) => isWikilinkAllowedUri(url, ctx.defaultValidate),
         HTMLAttributes: {
           class:
             'text-[#9A3412] dark:text-[#EA580C] underline decoration-[#9A3412]/40 hover:decoration-[#9A3412]',

@@ -165,6 +165,9 @@ interface NoesisContextType {
   setIsMobileDrawerOpen: (open: boolean) => void;
   isQuickCaptureOpen: boolean;
   setIsQuickCaptureOpen: (open: boolean) => void;
+  isQuickJumpOpen: boolean;
+  openQuickJump: () => void;
+  closeQuickJump: () => void;
 
   // Notes
   notes: Note[];
@@ -391,6 +394,12 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState<boolean>(false);
   const [isQuickCaptureOpen, setIsQuickCaptureOpen] = useState<boolean>(false);
+  const [isQuickJumpOpen, setIsQuickJumpOpen] = useState<boolean>(false);
+  const openQuickJump = () => {
+    setIsMobileDrawerOpen(false);
+    setIsQuickJumpOpen(true);
+  };
+  const closeQuickJump = () => setIsQuickJumpOpen(false);
   const [activeFragmentId, setActiveFragmentId] = useState<string | null>(null);
   const [isFragmentDrawerOpen, setIsFragmentDrawerOpen] = useState<boolean>(false);
   const [synthesisTargetNoteId, setSynthesisTargetNoteId] = useState<string | null>(null);
@@ -4817,6 +4826,9 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         setIsMobileDrawerOpen,
         isQuickCaptureOpen,
         setIsQuickCaptureOpen,
+        isQuickJumpOpen,
+        openQuickJump,
+        closeQuickJump,
         activeFragmentId,
         setActiveFragmentId,
         isFragmentDrawerOpen,
