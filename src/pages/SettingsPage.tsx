@@ -18,8 +18,18 @@ import {
   KeyRound,
   Loader2,
   Trash2,
+  Cpu,
+  RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 import { SUPABASE_SQL_SCRIPT } from '../data/supabaseSchema';
+import {
+  AI_PROVIDER_CATALOG,
+  AI_PROVIDER_ORDER,
+  getProviderLabel,
+  type AiProviderId,
+} from '../../shared/aiProviders';
+import { routingFromHealthStatus } from '../lib/aiRoutingStorage';
 
 export const SettingsPage: React.FC = () => {
   const scrollRef = useScrollRestoration<HTMLDivElement>('settings');
@@ -35,11 +45,25 @@ export const SettingsPage: React.FC = () => {
     updatePassword,
     isSupabaseConnected,
     syncAllToSupabase,
+    aiHealth,
+    aiHealthLoading,
+    refreshAiHealth,
+    aiRouting,
+    setAiRouting,
+    resetAiRoutingToDefaults,
     isSemanticSearch,
     setIsSemanticSearch,
     semanticSensitivity,
     setSemanticSensitivity,
   } = useNoesis();
+  const [customPrimaryMode, setCustomPrimaryMode] = useState<boolean>(() => {
+    const def = AI_PROVIDER_CATALOG[aiRouting.primary.provider];
+    return !def.presets.some((p) => p.id === aiRouting.primary.model);
+  });
+  const [customFallbackMode, setCustomFallbackMode] = useState<boolean>(() => {
+    const def = AI_PROVIDER_CATALOG[aiRouting.fallback.provider];
+    return !def.presets.some((p) => p.id === aiRouting.fallback.model);
+  });
   const [copiedExport, setCopiedExport] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
@@ -130,6 +154,60 @@ export const SettingsPage: React.FC = () => {
 
   const handleResetData = () => {
     requestResetWorkspace();
+  };
+
+  const primaryProviderDef = AI_PROVIDER_CATALOG[aiRouting.primary.provider];
+  const fallbackProviderDef = AI_PROVIDER_CATALOG[aiRouting.fallback.provider];
+  const primaryPresetMatch = primaryProviderDef.presets.find((p) => p.id === aiRouting.primary.model);
+  const fallbackPresetMatch = fallbackProviderDef.presets.find((p) => p.id === aiRouting.fallback.model);
+  const primaryConfigured = aiHealth ? aiHealth.providersConfigured[aiRouting.primary.provider] : true;
+  const fallbackConfigured = aiHealth ? aiHealth.providersConfigured[aiRouting.fallback.provider] : true;
+  const serverDefaults = routingFromHealthStatus(aiHealth);
+  const isCustomRoutingActive =
+    aiRouting.primary.provider !== serverDefaults.primary.provider ||
+    aiRouting.primary.model !== serverDefaults.primary.model ||
+    aiRouting.fallback.enabled !== serverDefaults.fallback.enabled ||
+    aiRouting.fallback.provider !== serverDefaults.fallback.provider ||
+    aiRouting.fallback.model !== serverDefaults.fallback.model;
+
+  const isSamePrimaryAndFallback =
+    aiRouting.fallback.enabled &&
+    aiRouting.primary.provider === aiRouting.fallback.provider &&
+    aiRouting.primary.model === aiRouting.fallback.model;
+
+  const handlePrimaryProviderChange = (provider: AiProviderId) => {
+    const def = AI_PROVIDER_CATALOG[provider];
+    setCustomPrimaryMode(false);
+    setAiRouting({
+      ...aiRouting,
+      primary: {
+        provider,
+        model: def.defaultModel,
+      },
+    });
+  };
+
+  const handleFallbackProviderChange = (provider: AiProviderId) => {
+    const def = AI_PROVIDER_CATALOG[provider];
+    const fallbackCandidate =
+      provider === 'gemini' ? 'gemini-3.1-flash-lite' : def.presets[1]?.id || def.defaultModel;
+    setCustomFallbackMode(false);
+    setAiRouting({
+      ...aiRouting,
+      fallback: {
+        ...aiRouting.fallback,
+        provider,
+        model: fallbackCandidate,
+      },
+    });
+  };
+
+  const handleResetAiRouting = () => {
+    resetAiRoutingToDefaults();
+    const nextPrimaryDef = AI_PROVIDER_CATALOG[serverDefaults.primary.provider];
+    const nextFallbackDef = AI_PROVIDER_CATALOG[serverDefaults.fallback.provider];
+    setCustomPrimaryMode(!nextPrimaryDef.presets.some((p) => p.id === serverDefaults.primary.model));
+    setCustomFallbackMode(!nextFallbackDef.presets.some((p) => p.id === serverDefaults.fallback.model));
   };
 
   return (
@@ -265,6 +343,348 @@ export const SettingsPage: React.FC = () => {
               </div>
             </form>
           )}
+        </div>
+
+        {/* Multi-Provider AI & Model Routing */}
+        <div className="p-3.5 sm:p-6 rounded-2xl bg-[var(--surface-bg)] border border-[var(--border-subtle)] shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-[var(--accent-terracotta)]/10 text-[var(--accent-terracotta)] flex items-center justify-center shrink-0">
+                <Cpu size={16} />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-serif text-base sm:text-lg font-medium text-[var(--text-primary)]">
+                  Model &amp; Provider AI
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)] leading-snug">
+                  Pilih model Utama &amp; Fallback lintas provider. Kredensial dikelola aman lewat environment server.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void refreshAiHealth()}
+              disabled={aiHealthLoading}
+              className="px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--canvas-bg)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-60 transition-colors flex items-center gap-1.5 shrink-0 self-start sm:self-auto whitespace-nowrap"
+            >
+              <RefreshCw size={12} className={aiHealthLoading ? 'animate-spin' : ''} />
+              <span>{aiHealthLoading ? 'Memeriksa...' : 'Cek Status Server'}</span>
+            </button>
+          </div>
+
+          {/* Server Provider Readiness Grid */}
+          <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]/70">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                Kesiapan Provider di Server
+              </span>
+              {aiHealth && (
+                <span className="text-[11px] font-mono tabular-nums text-[var(--text-tertiary)]">
+                  Runtime: {aiHealth.runtime}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {AI_PROVIDER_ORDER.map((pid) => {
+                const def = AI_PROVIDER_CATALOG[pid];
+                const ready = aiHealth ? aiHealth.providersConfigured[pid] : pid === 'gemini';
+                const isSelectedPrimary = aiRouting.primary.provider === pid;
+                return (
+                  <button
+                    key={pid}
+                    type="button"
+                    onClick={() => handlePrimaryProviderChange(pid)}
+                    className={`p-2.5 rounded-xl border text-left transition-colors ${
+                      isSelectedPrimary
+                        ? 'border-[var(--accent-terracotta)] bg-[var(--canvas-bg)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--surface-bg)] hover:bg-[var(--surface-subtle)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[var(--text-primary)] truncate">
+                        {def.label}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[10px] font-mono shrink-0 ${
+                          ready
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-[var(--text-tertiary)]'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            ready ? 'bg-emerald-500' : 'bg-[var(--border-strong)]'
+                          }`}
+                        />
+                        <span>{ready ? 'Siap' : 'Belum disetel'}</span>
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-mono text-[var(--text-tertiary)] mt-1 truncate">
+                      {def.envVarHint}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Primary Model Selection */}
+          <div className="pt-3 border-t border-[var(--border-subtle)]/70 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                  Model Utama (Primary)
+                </h3>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Dipakai pertama kali untuk Synthesis, Koneksi, Tagging, Judul, Writing Companion, Outline, &amp; Ask Noesis.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCustomPrimaryMode((prev) => !prev)}
+                className="text-[11px] font-mono text-[var(--accent-terracotta)] hover:underline whitespace-nowrap shrink-0"
+              >
+                {customPrimaryMode ? 'Pilih dari Preset' : 'Input Model ID Kustom'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[10px] font-mono text-[var(--text-tertiary)] mb-1">
+                  Provider Utama
+                </label>
+                <select
+                  value={aiRouting.primary.provider}
+                  onChange={(e) => handlePrimaryProviderChange(e.target.value as AiProviderId)}
+                  className="w-full text-xs px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--canvas-bg)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-terracotta)]"
+                >
+                  {AI_PROVIDER_ORDER.map((pid) => {
+                    const def = AI_PROVIDER_CATALOG[pid];
+                    const ready = aiHealth ? aiHealth.providersConfigured[pid] : pid === 'gemini';
+                    return (
+                      <option key={pid} value={pid}>
+                        {def.label} {ready ? '— Siap' : '— Belum disetel di server'}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-mono text-[var(--text-tertiary)] mb-1">
+                  {customPrimaryMode ? 'Model ID Kustom (Utama)' : 'Model Utama'}
+                </label>
+                {!customPrimaryMode ? (
+                  <select
+                    value={primaryPresetMatch ? aiRouting.primary.model : '__custom__'}
+                    onChange={(e) => {
+                      if (e.target.value === '__custom__') {
+                        setCustomPrimaryMode(true);
+                        return;
+                      }
+                      setAiRouting({
+                        ...aiRouting,
+                        primary: { ...aiRouting.primary, model: e.target.value },
+                      });
+                    }}
+                    className="w-full text-xs px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--canvas-bg)] text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent-terracotta)]"
+                  >
+                    {primaryProviderDef.presets.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label} ({preset.id})
+                      </option>
+                    ))}
+                    <option value="__custom__">+ Tulis Model ID Kustom...</option>
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={aiRouting.primary.model}
+                    onChange={(e) =>
+                      setAiRouting({
+                        ...aiRouting,
+                        primary: { ...aiRouting.primary, model: e.target.value },
+                      })
+                    }
+                    placeholder={primaryProviderDef.customModelPlaceholder}
+                    className="w-full text-xs px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--canvas-bg)] text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent-terracotta)]"
+                  />
+                )}
+              </div>
+            </div>
+
+            {primaryPresetMatch && !customPrimaryMode && (
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                {primaryPresetMatch.note}
+              </p>
+            )}
+
+            {!primaryConfigured && (
+              <div className="p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="font-medium">{primaryProviderDef.label}</strong> belum dikonfigurasi di server. Tambahkan{' '}
+                    <code className="font-mono text-[11px]">{primaryProviderDef.envVarHint}</code> pada environment server agar bisa dipakai.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleResetAiRouting}
+                  className="px-2.5 py-1 rounded-lg border border-amber-400/50 text-[11px] font-medium hover:bg-amber-500/10 whitespace-nowrap shrink-0 self-start sm:self-auto"
+                >
+                  Pakai Default Server
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Fallback Model Selection */}
+          <div className="pt-3 border-t border-[var(--border-subtle)]/70 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                  Fallback Otomatis (Cadangan Lintas Provider)
+                </h3>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Jika Model Utama gagal &amp; retry setelah {((aiHealth?.retryDelayMs ?? 2500) / 1000).toFixed(1).replace('.0', '')} detik tetap gagal, alihkan otomatis ke model cadangan.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Aktifkan Fallback Otomatis"
+                onClick={() =>
+                  setAiRouting({
+                    ...aiRouting,
+                    fallback: { ...aiRouting.fallback, enabled: !aiRouting.fallback.enabled },
+                  })
+                }
+                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors shrink-0 ${
+                  aiRouting.fallback.enabled
+                    ? 'bg-[var(--accent-terracotta)]'
+                    : 'bg-[var(--border-subtle)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                    aiRouting.fallback.enabled ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {aiRouting.fallback.enabled && (
+              <div className="space-y-3">
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setCustomFallbackMode((prev) => !prev)}
+                    className="text-[11px] font-mono text-[var(--accent-terracotta)] hover:underline whitespace-nowrap"
+                  >
+                    {customFallbackMode ? 'Pilih Fallback dari Preset' : 'Input Model ID Fallback Kustom'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-mono text-[var(--text-tertiary)] mb-1">
+                      Provider Fallback
+                    </label>
+                    <select
+                      value={aiRouting.fallback.provider}
+                      onChange={(e) => handleFallbackProviderChange(e.target.value as AiProviderId)}
+                      className="w-full text-xs px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--canvas-bg)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-terracotta)]"
+                    >
+                      {AI_PROVIDER_ORDER.map((pid) => {
+                        const def = AI_PROVIDER_CATALOG[pid];
+                        const ready = aiHealth ? aiHealth.providersConfigured[pid] : pid === 'gemini';
+                        return (
+                          <option key={pid} value={pid}>
+                            {def.label} {ready ? '— Siap' : '— Belum disetel di server'}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-mono text-[var(--text-tertiary)] mb-1">
+                      {customFallbackMode ? 'Model ID Kustom (Fallback)' : 'Model Fallback'}
+                    </label>
+                    {!customFallbackMode ? (
+                      <select
+                        value={fallbackPresetMatch ? aiRouting.fallback.model : '__custom__'}
+                        onChange={(e) => {
+                          if (e.target.value === '__custom__') {
+                            setCustomFallbackMode(true);
+                            return;
+                          }
+                          setAiRouting({
+                            ...aiRouting,
+                            fallback: { ...aiRouting.fallback, model: e.target.value },
+                          });
+                        }}
+                        className="w-full text-xs px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--canvas-bg)] text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent-terracotta)]"
+                      >
+                        {fallbackProviderDef.presets.map((preset) => (
+                          <option key={preset.id} value={preset.id}>
+                            {preset.label} ({preset.id})
+                          </option>
+                        ))}
+                        <option value="__custom__">+ Tulis Model ID Kustom...</option>
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={aiRouting.fallback.model}
+                        onChange={(e) =>
+                          setAiRouting({
+                            ...aiRouting,
+                            fallback: { ...aiRouting.fallback, model: e.target.value },
+                          })
+                        }
+                        placeholder={fallbackProviderDef.customModelPlaceholder}
+                        className="w-full text-xs px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--canvas-bg)] text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent-terracotta)]"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {!fallbackConfigured && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    Catatan: Provider fallback ({fallbackProviderDef.label}) belum disetel di server ({fallbackProviderDef.envVarHint}).
+                  </p>
+                )}
+
+                {isSamePrimaryAndFallback && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    Model Utama dan Fallback saat ini sama. Pilih model atau provider cadangan yang berbeda agar jalur fallback aktif.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Summary & Reset Row */}
+          <div className="pt-3 border-t border-[var(--border-subtle)]/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+            <span className="font-mono tabular-nums text-[var(--text-tertiary)] truncate">
+              Default server: {getProviderLabel(serverDefaults.primary.provider)} · {serverDefaults.primary.model}
+              {serverDefaults.fallback.enabled
+                ? ` -> ${getProviderLabel(serverDefaults.fallback.provider)} · ${serverDefaults.fallback.model}`
+                : ' (tanpa fallback)'}
+            </span>
+            {isCustomRoutingActive && (
+              <button
+                type="button"
+                onClick={handleResetAiRouting}
+                className="text-xs font-medium text-[var(--accent-terracotta)] hover:underline whitespace-nowrap shrink-0 self-start sm:self-auto"
+              >
+                Reset ke Default Server
+              </button>
+            )}
+          </div>
         </div>
 
         {/* AI Semantic Search Control */}

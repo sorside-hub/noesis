@@ -3,10 +3,7 @@ import express, { Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
-  PRIMARY_MODEL,
-  FALLBACK_MODEL,
-  RETRY_DELAY_MS,
-  isGeminiConfigured,
+  getAiHealthSnapshot,
   synthesizeWithGemini,
   analyzeConnectionWithGemini,
   summarizeClusterWithGemini,
@@ -29,14 +26,7 @@ async function startServer() {
 
   // Healthcheck
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({
-      ok: true,
-      runtime: 'node-express',
-      primaryModel: PRIMARY_MODEL,
-      fallbackModel: FALLBACK_MODEL,
-      retryDelayMs: RETRY_DELAY_MS,
-      geminiConfigured: isGeminiConfigured(process.env.GEMINI_API_KEY),
-    });
+    res.json(getAiHealthSnapshot(process.env, 'node-express'));
   });
 
   // Optional local proxy for Cloudflare BGE-M3 embedding if configured in server env
@@ -93,7 +83,7 @@ async function startServer() {
   // 1. SYNTHESIS ENDPOINT
   app.post('/api/discover/synthesize', async (req: Request, res: Response) => {
     try {
-      const payload = await synthesizeWithGemini(process.env.GEMINI_API_KEY, req.body);
+      const payload = await synthesizeWithGemini(process.env, req.body);
       return res.json(payload);
     } catch (err: any) {
       console.error('Error in /api/discover/synthesize:', err);
@@ -107,7 +97,7 @@ async function startServer() {
   // 2. CONNECTIONS ENDPOINT
   app.post('/api/discover/analyze-connection', async (req: Request, res: Response) => {
     try {
-      const payload = await analyzeConnectionWithGemini(process.env.GEMINI_API_KEY, req.body);
+      const payload = await analyzeConnectionWithGemini(process.env, req.body);
       return res.json(payload);
     } catch (err: any) {
       console.error('Error in /api/discover/analyze-connection:', err);
@@ -121,7 +111,7 @@ async function startServer() {
   // 3. TOPIC CLUSTERS ENDPOINT
   app.post('/api/discover/summarize-cluster', async (req: Request, res: Response) => {
     try {
-      const payload = await summarizeClusterWithGemini(process.env.GEMINI_API_KEY, req.body);
+      const payload = await summarizeClusterWithGemini(process.env, req.body);
       return res.json(payload);
     } catch (err: any) {
       console.error('Error in /api/discover/summarize-cluster:', err);
@@ -135,7 +125,7 @@ async function startServer() {
   // 4. AI TAG SUGGESTIONS ENDPOINT (Notes & Fragments)
   app.post('/api/ai/suggest-tags', async (req: Request, res: Response) => {
     try {
-      const payload = await suggestTagsWithGemini(process.env.GEMINI_API_KEY, req.body);
+      const payload = await suggestTagsWithGemini(process.env, req.body);
       return res.json(payload);
     } catch (err: any) {
       console.error('Error in /api/ai/suggest-tags:', err);
@@ -149,7 +139,7 @@ async function startServer() {
   // 4b. AI TITLE SUGGESTION ENDPOINT (Notes & Fragments)
   app.post('/api/ai/suggest-title', async (req: Request, res: Response) => {
     try {
-      const payload = await suggestTitleWithGemini(process.env.GEMINI_API_KEY, req.body);
+      const payload = await suggestTitleWithGemini(process.env, req.body);
       return res.json(payload);
     } catch (err: any) {
       console.error('Error in /api/ai/suggest-title:', err);
@@ -163,7 +153,7 @@ async function startServer() {
   // 5. AI INLINE WRITING COMPANION ENDPOINT (Notes & Projects)
   app.post('/api/ai/writing-assist', async (req: Request, res: Response) => {
     try {
-      const payload = await assistWritingWithGemini(process.env.GEMINI_API_KEY, req.body);
+      const payload = await assistWritingWithGemini(process.env, req.body);
       return res.json(payload);
     } catch (err: any) {
       console.error('Error in /api/ai/writing-assist:', err);
@@ -177,7 +167,7 @@ async function startServer() {
   // 6. AI PROJECT OUTLINE GENERATOR ENDPOINT
   app.post('/api/ai/project-outline', async (req: Request, res: Response) => {
     try {
-      const payload = await generateProjectOutlineWithGemini(process.env.GEMINI_API_KEY, req.body);
+      const payload = await generateProjectOutlineWithGemini(process.env, req.body);
       return res.json(payload);
     } catch (err: any) {
       console.error('Error in /api/ai/project-outline:', err);
@@ -191,7 +181,7 @@ async function startServer() {
   // 7. ASK NOESIS COPILOT CHAT ENDPOINT
   app.post('/api/ai/ask-noesis', async (req: Request, res: Response) => {
     try {
-      const payload = await askNoesisWithGemini(process.env.GEMINI_API_KEY, req.body);
+      const payload = await askNoesisWithGemini(process.env, req.body);
       return res.json(payload);
     } catch (err: any) {
       console.error('Error in /api/ai/ask-noesis:', err);

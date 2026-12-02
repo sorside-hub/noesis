@@ -8,11 +8,13 @@ import {
   Clock,
   Cpu,
 } from 'lucide-react';
-import { AiExecutionTrace } from '../../types';
+import { AiExecutionTrace, AiProviderId } from '../../types';
+import { getProviderLabel } from '../../../shared/aiProviders';
 import { useBackOverlay } from '../../hooks/useBackOverlay';
 
 interface AiProcessBadgeProps {
   featureName: string;
+  providerUsed?: AiProviderId;
   modelUsed?: string;
   fallbackUsed?: boolean;
   aiTrace?: AiExecutionTrace;
@@ -25,8 +27,15 @@ const formatDuration = (ms?: number): string => {
   return `${(ms / 1000).toFixed(1)} dtk`;
 };
 
+const formatProviderModel = (provider?: AiProviderId, model?: string): string => {
+  if (!model) return '';
+  if (!provider) return model;
+  return `${getProviderLabel(provider)} · ${model}`;
+};
+
 export const AiProcessBadge: React.FC<AiProcessBadgeProps> = ({
   featureName,
+  providerUsed,
   modelUsed,
   fallbackUsed,
   aiTrace,
@@ -36,7 +45,10 @@ export const AiProcessBadge: React.FC<AiProcessBadgeProps> = ({
   const autoId = useId();
   useBackOverlay(isOpen, () => setIsOpen(false), overlayKey || `ai-process-${autoId}`);
 
+  const resolvedProvider = aiTrace?.providerUsed || providerUsed;
   const resolvedModel = aiTrace?.modelUsed || modelUsed;
+  const resolvedDisplay = formatProviderModel(resolvedProvider, resolvedModel);
+  const primaryDisplay = formatProviderModel(aiTrace?.primaryProvider, aiTrace?.primaryModel);
   const isFallback = Boolean(aiTrace?.fallbackUsed ?? fallbackUsed);
   const isRetriedPrimary = Boolean(aiTrace?.retriedPrimary && !isFallback);
 
@@ -49,10 +61,10 @@ export const AiProcessBadge: React.FC<AiProcessBadgeProps> = ({
     : 'text-[#6B635B] dark:text-[#A8A196] bg-[#FAF7F2] dark:bg-[#272422] border-[#E8E2D8] dark:border-[#2F2B28] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:border-[#D6CEBE] dark:hover:border-[#443E3A]';
 
   const triggerLabel = isFallback
-    ? `Model Fallback (${resolvedModel}) — Klik untuk lihat log proses AI`
+    ? `Model Fallback (${resolvedDisplay}) — Klik untuk lihat log proses AI`
     : isRetriedPrimary
-    ? `Model Utama setelah retry (${resolvedModel}) — Klik untuk lihat log proses AI`
-    : `Model Utama (${resolvedModel}) — Klik untuk lihat info proses AI`;
+    ? `Model Utama setelah retry (${resolvedDisplay}) — Klik untuk lihat log proses AI`
+    : `Model Utama (${resolvedDisplay}) — Klik untuk lihat info proses AI`;
 
   return (
     <>
@@ -64,7 +76,7 @@ export const AiProcessBadge: React.FC<AiProcessBadgeProps> = ({
         }}
         title={triggerLabel}
         aria-label={triggerLabel}
-        className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border text-[10px] font-mono transition-colors shrink-0 cursor-pointer ${badgeButtonClasses}`}
+        className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border text-[10px] font-mono tabular-nums transition-colors shrink-0 cursor-pointer ${badgeButtonClasses}`}
       >
         {isFallback ? <AlertCircle size={12} /> : <Info size={12} />}
         {isFallback && <span className="font-medium leading-none">Fallback</span>}
@@ -80,25 +92,25 @@ export const AiProcessBadge: React.FC<AiProcessBadgeProps> = ({
             aria-modal="true"
             aria-label={`Log Proses AI — ${featureName}`}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] shadow-2xl overflow-hidden"
+            className="w-full max-w-md rounded-2xl bg-[var(--surface-bg)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
           >
             {/* Header */}
-            <div className="px-4 py-3.5 border-b border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2] dark:bg-[#151413] flex items-center justify-between gap-3">
+            <div className="px-4 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--canvas-bg)] flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 min-w-0">
                 <div
                   className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
                     isFallback
                       ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                      : 'bg-[#9A3412]/10 dark:bg-[#EA580C]/15 text-[#9A3412] dark:text-[#EA580C]'
+                      : 'bg-[var(--accent-terracotta)]/10 text-[var(--accent-terracotta)]'
                   }`}
                 >
                   {isFallback ? <AlertCircle size={15} /> : <Cpu size={15} />}
                 </div>
                 <div className="min-w-0">
-                  <h3 className="font-serif text-sm font-semibold text-[#221F1D] dark:text-[#EDE8E1] truncate">
+                  <h3 className="font-serif text-sm font-semibold text-[var(--text-primary)] truncate">
                     Info Model &amp; Proses AI
                   </h3>
-                  <p className="text-[11px] font-mono text-[#9C9388] dark:text-[#736C62] truncate">
+                  <p className="text-[11px] font-mono text-[var(--text-tertiary)] truncate">
                     {featureName}
                   </p>
                 </div>
@@ -107,7 +119,7 @@ export const AiProcessBadge: React.FC<AiProcessBadgeProps> = ({
                 type="button"
                 onClick={() => setIsOpen(false)}
                 aria-label="Tutup popup"
-                className="p-1 rounded-lg text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#ECE4DC] dark:hover:bg-[#272422] transition-colors"
+                className="p-1 rounded-lg text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors"
               >
                 <X size={16} />
               </button>
@@ -116,7 +128,7 @@ export const AiProcessBadge: React.FC<AiProcessBadgeProps> = ({
             {/* Body */}
             <div className="p-4 space-y-4 max-h-[75vh] overflow-y-auto">
               {/* Summary Status Box */}
-              <div className="p-3.5 rounded-xl bg-[#FAF7F2] dark:bg-[#151413] border border-[#E8E2D8] dark:border-[#2F2B28] space-y-2.5">
+              <div className="p-3.5 rounded-xl bg-[var(--canvas-bg)] border border-[var(--border-subtle)] space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span
                     className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-lg border ${
@@ -130,7 +142,7 @@ export const AiProcessBadge: React.FC<AiProcessBadgeProps> = ({
                   </span>
 
                   {aiTrace?.totalDurationMs !== undefined && (
-                    <span className="text-[11px] font-mono text-[#9C9388] dark:text-[#736C62]">
+                    <span className="text-[11px] font-mono tabular-nums text-[var(--text-tertiary)]">
                       Total: {formatDuration(aiTrace.totalDurationMs)}
                     </span>
                   )}
@@ -138,16 +150,16 @@ export const AiProcessBadge: React.FC<AiProcessBadgeProps> = ({
 
                 <div className="grid grid-cols-1 gap-1.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#6B635B] dark:text-[#A8A196]">Model aktif</span>
-                    <code className="font-mono text-[11px] px-2 py-0.5 rounded bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] text-[#221F1D] dark:text-[#EDE8E1]">
-                      {resolvedModel}
+                    <span className="text-[var(--text-secondary)] shrink-0">Model aktif</span>
+                    <code className="font-mono text-[11px] px-2 py-0.5 rounded bg-[var(--surface-bg)] border border-[var(--border-subtle)] text-[var(--text-primary)] truncate max-w-[260px]">
+                      {resolvedDisplay}
                     </code>
                   </div>
-                  {aiTrace?.primaryModel && isFallback && (
+                  {primaryDisplay && isFallback && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#6B635B] dark:text-[#A8A196]">Model utama</span>
-                      <code className="font-mono text-[11px] text-[#9C9388] dark:text-[#736C62]">
-                        {aiTrace.primaryModel}
+                      <span className="text-[var(--text-secondary)] shrink-0">Model utama</span>
+                      <code className="font-mono text-[11px] text-[var(--text-tertiary)] truncate max-w-[260px]">
+                        {primaryDisplay}
                       </code>
                     </div>
                   )}
@@ -164,7 +176,7 @@ export const AiProcessBadge: React.FC<AiProcessBadgeProps> = ({
               {/* Step-by-Step Timeline */}
               {aiTrace?.steps && aiTrace.steps.length > 0 ? (
                 <div className="space-y-2">
-                  <span className="block text-[10px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                  <span className="block text-[10px] font-mono uppercase tracking-wider text-[var(--text-tertiary)]">
                     Urutan Proses ({aiTrace.steps.length} langkah)
                   </span>
                   <div className="space-y-2">
@@ -182,30 +194,32 @@ export const AiProcessBadge: React.FC<AiProcessBadgeProps> = ({
                           ? 'text-red-600 dark:text-red-400'
                           : 'text-amber-600 dark:text-amber-400';
 
+                      const stepModelLabel = formatProviderModel(s.provider, s.model);
+
                       return (
                         <div
                           key={s.step}
-                          className="p-2.5 rounded-xl bg-[#FAF7F2]/70 dark:bg-[#151413]/70 border border-[#E8E2D8] dark:border-[#2F2B28] flex items-start gap-2.5"
+                          className="p-2.5 rounded-xl bg-[var(--canvas-bg)] border border-[var(--border-subtle)] flex items-start gap-2.5"
                         >
                           <StepIcon size={14} className={`${iconColor} shrink-0 mt-0.5`} />
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1]">
+                              <span className="text-xs font-medium text-[var(--text-primary)]">
                                 {s.label}
                               </span>
                               {s.durationMs !== undefined && (
-                                <span className="text-[10px] font-mono text-[#9C9388] dark:text-[#736C62] shrink-0">
+                                <span className="text-[10px] font-mono tabular-nums text-[var(--text-tertiary)] shrink-0">
                                   {formatDuration(s.durationMs)}
                                 </span>
                               )}
                             </div>
-                            {s.model && (
-                              <div className="text-[10px] font-mono text-[#6B635B] dark:text-[#A8A196]">
-                                Model: {s.model}
+                            {stepModelLabel && (
+                              <div className="text-[10px] font-mono text-[var(--text-secondary)] truncate">
+                                Model: {stepModelLabel}
                               </div>
                             )}
                             {s.detail && (
-                              <p className="text-[11px] text-[#6B635B] dark:text-[#A8A196] leading-snug break-words">
+                              <p className="text-[11px] text-[var(--text-secondary)] leading-snug break-words">
                                 {s.detail}
                               </p>
                             )}

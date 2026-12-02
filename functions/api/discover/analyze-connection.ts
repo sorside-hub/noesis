@@ -1,14 +1,10 @@
 // Cloudflare Pages Function: POST /api/discover/analyze-connection
-import { analyzeConnectionWithGemini } from '../../../shared/geminiDiscover.ts';
+import { analyzeConnectionWithGemini, type AiServerEnv } from '../../../shared/geminiDiscover.ts';
 
-interface Env {
-  GEMINI_API_KEY?: string;
-}
-
-export const onRequestPost = async (context: { request: Request; env: Env }) => {
+export const onRequestPost = async (context: { request: Request; env: AiServerEnv }) => {
   try {
-    const body = (await context.request.json()) as { itemA?: any; itemB?: any };
-    const payload = await analyzeConnectionWithGemini(context.env?.GEMINI_API_KEY, body);
+    const body = (await context.request.json()) as Parameters<typeof analyzeConnectionWithGemini>[1];
+    const payload = await analyzeConnectionWithGemini(context.env, body);
 
     return new Response(JSON.stringify(payload), {
       status: 200,

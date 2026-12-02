@@ -1,3 +1,21 @@
+import type {
+  AiProviderId,
+  AiModelTarget,
+  AiFallbackTarget,
+  AiRoutingConfig,
+  AiProviderHealthMap,
+  AiHealthStatus,
+} from '../../shared/aiProviders';
+
+export type {
+  AiProviderId,
+  AiModelTarget,
+  AiFallbackTarget,
+  AiRoutingConfig,
+  AiProviderHealthMap,
+  AiHealthStatus,
+};
+
 export type ViewMode =
   | 'fragments'
   | 'capture'
@@ -109,6 +127,7 @@ export type SynthesisStyle = 'structured' | 'essay' | 'brief';
 export interface AiProcessStep {
   step: number;
   label: string;
+  provider?: AiProviderId;
   model?: string;
   role?: 'primary' | 'fallback' | 'wait';
   status: 'success' | 'failed' | 'waiting';
@@ -117,8 +136,11 @@ export interface AiProcessStep {
 }
 
 export interface AiExecutionTrace {
+  primaryProvider?: AiProviderId;
   primaryModel: string;
+  fallbackProvider?: AiProviderId;
   fallbackModel: string;
+  providerUsed?: AiProviderId;
   modelUsed: string;
   fallbackUsed: boolean;
   retriedPrimary: boolean;
@@ -132,6 +154,7 @@ export interface SynthesisResult {
   htmlContent: string;
   suggestedTags: string[];
   synthesisNotes: string;
+  providerUsed?: AiProviderId;
   modelUsed?: string;
   fallbackUsed?: boolean;
   aiTrace?: AiExecutionTrace;
@@ -149,6 +172,7 @@ export interface ConnectionAnalysis {
   similaritySummary: string;
   connectionInsight: string;
   synthesisPotential: string;
+  providerUsed?: AiProviderId;
   modelUsed?: string;
   fallbackUsed?: boolean;
   aiTrace?: AiExecutionTrace;
@@ -174,6 +198,7 @@ export interface TopicClusterSummary {
   themeTitle: string;
   themeDescription: string;
   keyAngles: string[];
+  providerUsed?: AiProviderId;
   modelUsed?: string;
   fallbackUsed?: boolean;
   aiTrace?: AiExecutionTrace;
@@ -197,6 +222,7 @@ export interface TagSuggestionResult {
   reasoning?: string;
   sampled?: boolean;
   contentLength?: number;
+  providerUsed?: AiProviderId;
   modelUsed?: string;
   fallbackUsed?: boolean;
   aiTrace?: AiExecutionTrace;
@@ -220,6 +246,7 @@ export interface WritingAssistResult {
   plainText: string;
   summaryNote?: string;
   isAdvisoryOnly?: boolean;
+  providerUsed?: AiProviderId;
   modelUsed?: string;
   fallbackUsed?: boolean;
   aiTrace?: AiExecutionTrace;
@@ -234,6 +261,7 @@ export interface ProjectOutlineSectionSuggestion {
 export interface ProjectOutlineResult {
   strategyNote: string;
   sections: ProjectOutlineSectionSuggestion[];
+  providerUsed?: AiProviderId;
   modelUsed?: string;
   fallbackUsed?: boolean;
   aiTrace?: AiExecutionTrace;
@@ -253,6 +281,7 @@ export interface CopilotChatMessage {
   text: string;
   createdAt: string;
   attachedTitles?: string[];
+  providerUsed?: AiProviderId;
   modelUsed?: string;
   fallbackUsed?: boolean;
   aiTrace?: AiExecutionTrace;
@@ -260,6 +289,7 @@ export interface CopilotChatMessage {
 
 export interface AskNoesisResult {
   reply: string;
+  providerUsed?: AiProviderId;
   modelUsed?: string;
   fallbackUsed?: boolean;
   aiTrace?: AiExecutionTrace;

@@ -16,6 +16,8 @@ import {
   DiscoverSourceItem,
   ConnectionAnalysis,
   DiscoverConnectionRecord,
+  AiHealthStatus,
+  AiRoutingConfig,
 } from '../types';
 import {
   computeProjectProgress,
@@ -67,7 +69,15 @@ import {
   noteToDiscoverItem,
   fragmentToDiscoverItem,
   stripSynthesisSourcesFooter,
+  fetchAiHealthStatus,
 } from '../lib/discoverAi';
+import {
+  loadStoredAiRouting,
+  saveStoredAiRouting,
+  clearStoredAiRouting,
+  hasStoredAiRouting,
+  routingFromHealthStatus,
+} from '../lib/aiRoutingStorage';
 import {
   loadPendingSyncQueue,
   clearPendingSyncQueue,
@@ -287,7 +297,13 @@ interface NoesisContextType {
   manualEmbedFragment: (fragmentId: string) => Promise<boolean>;
   manualRemoveEmbedFragment: (fragmentId: string) => Promise<boolean>;
 
-  // AI Semantic Search & Controls
+  // AI Semantic Search & Multi-Provider Model Routing
+  aiHealth: AiHealthStatus | null;
+  aiHealthLoading: boolean;
+  refreshAiHealth: () => Promise<void>;
+  aiRouting: AiRoutingConfig;
+  setAiRouting: (next: AiRoutingConfig) => void;
+  resetAiRoutingToDefaults: () => void;
   isSemanticSearch: boolean;
   setIsSemanticSearch: (active: boolean) => void;
   semanticSensitivity: 'broad' | 'standard' | 'strict';
@@ -1188,6 +1204,8 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       'noesis_cf_api_token',
     ];
     metaAndLegacyKeys.forEach((k) => localStorage.removeItem(k));
+    clearStoredAiRouting();
+    setAiRoutingState(routingFromHealthStatus(aiHealthRef.current));
 
     if (wipeAuthTokens) {
       try {
@@ -3901,6 +3919,42 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return true;
   };
 
+  // Multi-Provider AI Health & Model Routing State
+  const [aiHealth, setAiHealth] = useState<AiHealthStatus | null>(null);
+  const aiHealthRef = useRef<AiHealthStatus | null>(null);
+  const [aiHealthLoading, setAiHealthLoading] = useState<boolean>(false);
+  const [aiRouting, setAiRoutingState] = useState<AiRoutingConfig>(() => loadStoredAiRouting());
+
+  const refreshAiHealth = async () => {
+    setAiHealthLoading(true);
+    try {
+      const status = await fetchAiHealthStatus();
+      aiHealthRef.current = status;
+      setAiHealth(status);
+      if (!hasStoredAiRouting()) {
+        setAiRoutingState(routingFromHealthStatus(status));
+      }
+    } catch {
+      // Keep previous health snapshot gracefully if offline
+    } finally {
+      setAiHealthLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshAiHealth();
+  }, []);
+
+  const setAiRouting = (next: AiRoutingConfig) => {
+    const saved = saveStoredAiRouting(next);
+    setAiRoutingState(saved);
+  };
+
+  const resetAiRoutingToDefaults = () => {
+    clearStoredAiRouting();
+    setAiRoutingState(routingFromHealthStatus(aiHealthRef.current));
+  };
+
   // AI Semantic Search State & Controls
   const [isSemanticSearch, setIsSemanticSearchState] = useState<boolean>(() => {
     return localStorage.getItem('noesis_semantic_search_default') === 'true';
@@ -4907,6 +4961,12 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         toggleExcludeNoteFromEmbed,
         manualEmbedFragment,
         manualRemoveEmbedFragment,
+        aiHealth,
+        aiHealthLoading,
+        refreshAiHealth,
+        aiRouting,
+        setAiRouting,
+        resetAiRoutingToDefaults,
         isSemanticSearch,
         setIsSemanticSearch,
         semanticSensitivity,

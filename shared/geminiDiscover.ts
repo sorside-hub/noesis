@@ -1,232 +1,33 @@
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { Type } from '@google/genai';
+import {
+  DEFAULT_GEMINI_PRIMARY_MODEL,
+  DEFAULT_GEMINI_FALLBACK_MODEL,
+} from './aiProviders.ts';
+import {
+  RETRY_DELAY_MS,
+  DiscoverApiError,
+  AiServerEnv,
+  GeminiProcessStep,
+  GeminiExecutionTrace,
+  isGeminiConfigured,
+  getAiHealthSnapshot,
+  getProvidersConfiguredMap,
+  resolveServerRoutingDefaults,
+  callAiWithDelayedRetry,
+} from './aiEngines.ts';
 
-export const PRIMARY_MODEL = 'gemini-4-hydrogen';
-export const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
-export const RETRY_DELAY_MS = 2500;
+export const PRIMARY_MODEL = DEFAULT_GEMINI_PRIMARY_MODEL;
+export const FALLBACK_MODEL = DEFAULT_GEMINI_FALLBACK_MODEL;
 
-export class DiscoverApiError extends Error {
-  status: number;
-
-  constructor(message: string, status = 500) {
-    super(message);
-    this.name = 'DiscoverApiError';
-    this.status = status;
-  }
-}
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-export const isGeminiConfigured = (apiKey?: string): boolean => {
-  const key = apiKey?.trim();
-  return Boolean(key && key !== 'MY_GEMINI_API_KEY');
+export {
+  RETRY_DELAY_MS,
+  DiscoverApiError,
+  isGeminiConfigured,
+  getAiHealthSnapshot,
+  getProvidersConfiguredMap,
+  resolveServerRoutingDefaults,
 };
-
-const getGeminiClient = (apiKey?: string) => {
-  const key = apiKey?.trim();
-  if (!key || key === 'MY_GEMINI_API_KEY') {
-    throw new DiscoverApiError(
-      'GEMINI_API_KEY belum tersedia di environment server (Secrets / Cloudflare Environment Variables).',
-      500
-    );
-  }
-  return new GoogleGenAI({
-    apiKey: key,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-};
-
-const isFatalAuthError = (err: any): boolean => {
-  const msg = String(err?.message || '').toUpperCase();
-  const status = err?.status || err?.statusCode;
-  return (
-    (status === 400 && msg.includes('API_KEY_INVALID')) ||
-    status === 403 ||
-    msg.includes('PERMISSION_DENIED') ||
-    msg.includes('API_KEY_INVALID')
-  );
-};
-
-export interface GeminiProcessStep {
-  step: number;
-  label: string;
-  model?: string;
-  role?: 'primary' | 'fallback' | 'wait';
-  status: 'success' | 'failed' | 'waiting';
-  detail?: string;
-  durationMs?: number;
-}
-
-export interface GeminiExecutionTrace {
-  primaryModel: string;
-  fallbackModel: string;
-  modelUsed: string;
-  fallbackUsed: boolean;
-  retriedPrimary: boolean;
-  totalDurationMs: number;
-  steps: GeminiProcessStep[];
-}
-
-const formatSafeGeminiErrorDetail = (err: any): string => {
-  const status = err?.status || err?.statusCode;
-  const rawMsg = String(err?.message || '').replace(/\s+/g, ' ').trim();
-  const cleanMsg = rawMsg.length > 140 ? `${rawMsg.slice(0, 137)}...` : rawMsg;
-  if (status && cleanMsg) {
-    return `HTTP ${status}: ${cleanMsg}`;
-  }
-  if (status) {
-    return `HTTP ${status}`;
-  }
-  return cleanMsg || 'Permintaan gagal tanpa detail error.';
-};
-
-/**
- * Resilient Gemini caller:
- * 1. Try PRIMARY_MODEL ('gemini-4-hydrogen')
- * 2. If attempt 1 fails (non-auth error), wait RETRY_DELAY_MS (2.5s) then retry PRIMARY_MODEL
- * 3. Only if retry also fails, fall back to FALLBACK_MODEL ('gemini-3.5-flash-lite')
- */
-export async function callGeminiWithDelayedRetry<T>(
-  apiKey: string | undefined,
-  executor: (ai: GoogleGenAI, model: string, isFallback: boolean) => Promise<T>
-): Promise<{ data: T; modelUsed: string; fallbackUsed: boolean; aiTrace: GeminiExecutionTrace }> {
-  const ai = getGeminiClient(apiKey);
-  const overallStart = Date.now();
-  const steps: GeminiProcessStep[] = [];
-
-  const attempt1Start = Date.now();
-  try {
-    const data = await executor(ai, PRIMARY_MODEL, false);
-    steps.push({
-      step: 1,
-      label: 'Percobaan 1 — Model Utama',
-      model: PRIMARY_MODEL,
-      role: 'primary',
-      status: 'success',
-      detail: 'Berhasil menghasilkan respons pada percobaan pertama.',
-      durationMs: Date.now() - attempt1Start,
-    });
-    return {
-      data,
-      modelUsed: PRIMARY_MODEL,
-      fallbackUsed: false,
-      aiTrace: {
-        primaryModel: PRIMARY_MODEL,
-        fallbackModel: FALLBACK_MODEL,
-        modelUsed: PRIMARY_MODEL,
-        fallbackUsed: false,
-        retriedPrimary: false,
-        totalDurationMs: Date.now() - overallStart,
-        steps,
-      },
-    };
-  } catch (firstErr: any) {
-    if (isFatalAuthError(firstErr)) {
-      throw firstErr;
-    }
-
-    steps.push({
-      step: 1,
-      label: 'Percobaan 1 — Model Utama',
-      model: PRIMARY_MODEL,
-      role: 'primary',
-      status: 'failed',
-      detail: formatSafeGeminiErrorDetail(firstErr),
-      durationMs: Date.now() - attempt1Start,
-    });
-
-    console.warn(
-      `[Gemini] ${PRIMARY_MODEL} gagal pada percobaan pertama (${firstErr?.message || 'unknown error'}). Menunggu ${RETRY_DELAY_MS}ms sebelum mencoba lagi...`
-    );
-
-    steps.push({
-      step: 2,
-      label: 'Jeda Sebelum Mencoba Ulang',
-      role: 'wait',
-      status: 'waiting',
-      detail: `Menunggu ${(RETRY_DELAY_MS / 1000).toFixed(1).replace('.0', '')} detik sebelum retry model utama.`,
-      durationMs: RETRY_DELAY_MS,
-    });
-
-    await sleep(RETRY_DELAY_MS);
-
-    const attempt2Start = Date.now();
-    try {
-      const data = await executor(ai, PRIMARY_MODEL, false);
-      steps.push({
-        step: 3,
-        label: 'Percobaan 2 — Model Utama (Retry)',
-        model: PRIMARY_MODEL,
-        role: 'primary',
-        status: 'success',
-        detail: 'Berhasil setelah percobaan ulang.',
-        durationMs: Date.now() - attempt2Start,
-      });
-      return {
-        data,
-        modelUsed: PRIMARY_MODEL,
-        fallbackUsed: false,
-        aiTrace: {
-          primaryModel: PRIMARY_MODEL,
-          fallbackModel: FALLBACK_MODEL,
-          modelUsed: PRIMARY_MODEL,
-          fallbackUsed: false,
-          retriedPrimary: true,
-          totalDurationMs: Date.now() - overallStart,
-          steps,
-        },
-      };
-    } catch (retryErr: any) {
-      if (isFatalAuthError(retryErr)) {
-        throw retryErr;
-      }
-
-      steps.push({
-        step: 3,
-        label: 'Percobaan 2 — Model Utama (Retry)',
-        model: PRIMARY_MODEL,
-        role: 'primary',
-        status: 'failed',
-        detail: formatSafeGeminiErrorDetail(retryErr),
-        durationMs: Date.now() - attempt2Start,
-      });
-
-      console.warn(
-        `[Gemini] ${PRIMARY_MODEL} tetap gagal setelah percobaan ulang (${retryErr?.message || 'unknown error'}). Beralih ke fallback ${FALLBACK_MODEL}...`
-      );
-
-      const fallbackStart = Date.now();
-      const data = await executor(ai, FALLBACK_MODEL, true);
-      steps.push({
-        step: 4,
-        label: 'Fallback — Model Cadangan',
-        model: FALLBACK_MODEL,
-        role: 'fallback',
-        status: 'success',
-        detail: 'Model utama tetap gagal, berhasil diselesaikan oleh model fallback.',
-        durationMs: Date.now() - fallbackStart,
-      });
-
-      return {
-        data,
-        modelUsed: FALLBACK_MODEL,
-        fallbackUsed: true,
-        aiTrace: {
-          primaryModel: PRIMARY_MODEL,
-          fallbackModel: FALLBACK_MODEL,
-          modelUsed: FALLBACK_MODEL,
-          fallbackUsed: true,
-          retriedPrimary: true,
-          totalDurationMs: Date.now() - overallStart,
-          steps,
-        },
-      };
-    }
-  }
-}
+export type { AiServerEnv, GeminiProcessStep, GeminiExecutionTrace };
 
 export const stripHtml = (raw: string): string => {
   if (!raw) return '';
@@ -251,7 +52,7 @@ export const stripSynthesisSourcesFooter = (rawHtml: string): string => {
 };
 
 export async function synthesizeWithGemini(
-  apiKey: string | undefined,
+  envOrKey: AiServerEnv | string | undefined,
   body: {
     topic?: string;
     style?: string;
@@ -262,9 +63,10 @@ export async function synthesizeWithGemini(
       htmlContent?: string;
       tags?: string[];
     };
+    aiRouting?: unknown;
   }
 ) {
-  const { topic, style = 'structured', items, existingSynthesis } = body || {};
+  const { topic, style = 'structured', items, existingSynthesis, aiRouting } = body || {};
   const isIncrementalUpdate = Boolean(
     existingSynthesis &&
       typeof existingSynthesis.htmlContent === 'string' &&
@@ -347,68 +149,74 @@ ${epistemicDisciplineRules}
 SUMBER PENGETAHUAN (${items.length} item):
 ${formattedSources}`;
 
-  const { data: result, modelUsed, fallbackUsed, aiTrace } = await callGeminiWithDelayedRetry(
-    apiKey,
-    async (ai, model, isFallback) => {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'Kamu adalah editor pengetahuan yang teliti dan jujur secara epistemik di aplikasi Noesis. Kamu ahli merangkai catatan yang tercecer menjadi dokumen sintesis yang jernih dan kohesif, namun selalu disiplin menjaga batas klaim agar tidak melakukan over-generalization atau menarik kesimpulan melampaui isi catatan penulisnya.',
-          responseMimeType: 'application/json',
-          thinkingConfig: {
-            thinkingLevel: isFallback ? ThinkingLevel.MINIMAL : ThinkingLevel.MEDIUM,
+  const { data: rawResult, providerUsed, modelUsed, fallbackUsed, aiTrace } =
+    await callAiWithDelayedRetry(envOrKey, aiRouting, {
+      systemInstruction:
+        'Kamu adalah editor pengetahuan yang teliti dan jujur secara epistemik di aplikasi Noesis. Kamu ahli merangkai catatan yang tercecer menjadi dokumen sintesis yang jernih dan kohesif, namun selalu disiplin menjaga batas klaim agar tidak melakukan over-generalization atau menarik kesimpulan melampaui isi catatan penulisnya.',
+      prompt,
+      responseFormat: 'json',
+      thinkingLevel: 'MEDIUM',
+      geminiSchema: {
+        type: Type.OBJECT,
+        properties: {
+          title: {
+            type: Type.STRING,
+            description:
+              'Judul dokumen sintesis yang editorial, jelas, dan proporsional terhadap isi sumber (tidak melebih-lebihkan menjadi klaim universal).',
           },
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: {
-                type: Type.STRING,
-                description:
-                  'Judul dokumen sintesis yang editorial, jelas, dan proporsional terhadap isi sumber (tidak melebih-lebihkan menjadi klaim universal).',
-              },
-              summary: {
-                type: Type.STRING,
-                description:
-                  'Ringkasan singkat 1-2 kalimat mengenai ruang lingkup pengetahuan hasil penggabungan tanpa overclaiming.',
-              },
-              htmlContent: {
-                type: Type.STRING,
-                description: 'Konten dokumen utuh terstruktur dalam HTML bersih untuk editor Tiptap.',
-              },
-              suggestedTags: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: '3 sampai 5 tag singkat huruf kecil tanpa tanda pagar.',
-              },
-              synthesisNotes: {
-                type: Type.STRING,
-                description:
-                  'Penjelasan jujur 1-3 kalimat mengenai bagaimana sumber-sumber ini terhubung beserta batasan/perbedaan ranahnya bila belum saling membuktikan secara langsung.',
-              },
-            },
-            required: ['title', 'summary', 'htmlContent', 'suggestedTags', 'synthesisNotes'],
+          summary: {
+            type: Type.STRING,
+            description:
+              'Ringkasan singkat 1-2 kalimat mengenai ruang lingkup pengetahuan hasil penggabungan tanpa overclaiming.',
+          },
+          htmlContent: {
+            type: Type.STRING,
+            description: 'Konten dokumen utuh terstruktur dalam HTML bersih untuk editor Tiptap.',
+          },
+          suggestedTags: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '3 sampai 5 tag singkat huruf kecil tanpa tanda pagar.',
+          },
+          synthesisNotes: {
+            type: Type.STRING,
+            description:
+              'Penjelasan jujur 1-3 kalimat mengenai bagaimana sumber-sumber ini terhubung beserta batasan/perbedaan ranahnya bila belum saling membuktikan secara langsung.',
           },
         },
-      });
+        required: ['title', 'summary', 'htmlContent', 'suggestedTags', 'synthesisNotes'],
+      },
+      jsonShapeHint: `{
+  "title": "string (judul editorial jelas tanpa tag HTML)",
+  "summary": "string (1-2 kalimat ringkasan ruang lingkup)",
+  "htmlContent": "string (HTML bersih <h2>, <h3>, <p>, <ul>, <li>, <blockquote>, <strong>, <em> tanpa <h1>/<html>/<body>)",
+  "suggestedTags": ["string", "string"],
+  "synthesisNotes": "string (1-3 kalimat penjelasan keterkaitan & batasan ranah)"
+}`,
+    });
 
-      const text = response.text?.trim();
-      if (!text) {
-        throw new Error('Model mengembalikan respons kosong.');
-      }
-      return JSON.parse(text);
-    }
-  );
+  const result = {
+    title: String(rawResult?.title || 'Dokumen Sintesis').trim(),
+    summary: String(rawResult?.summary || '').trim(),
+    htmlContent: String(rawResult?.htmlContent || '').trim(),
+    suggestedTags: Array.isArray(rawResult?.suggestedTags)
+      ? rawResult.suggestedTags.map((t: any) => String(t || '').trim()).filter(Boolean).slice(0, 6)
+      : [],
+    synthesisNotes: String(rawResult?.synthesisNotes || '').trim(),
+  };
 
-  return { success: true, modelUsed, fallbackUsed, aiTrace, result };
+  if (!result.htmlContent) {
+    throw new DiscoverApiError('Model gagal menyusun konten HTML sintesis. Silakan ulangi.', 502);
+  }
+
+  return { success: true, providerUsed, modelUsed, fallbackUsed, aiTrace, result };
 }
 
 export async function analyzeConnectionWithGemini(
-  apiKey: string | undefined,
-  body: { itemA?: any; itemB?: any }
+  envOrKey: AiServerEnv | string | undefined,
+  body: { itemA?: any; itemB?: any; aiRouting?: unknown }
 ) {
-  const { itemA, itemB } = body || {};
+  const { itemA, itemB, aiRouting } = body || {};
 
   if (!itemA || !itemB) {
     throw new DiscoverApiError('Dua item (itemA dan itemB) diperlukan untuk analisis koneksi.', 400);
@@ -439,64 +247,76 @@ Tugas & Aturan Kejujuran Epistemik:
 4. Jelaskan hubungan yang terbentuk beserta batasan konteksnya bila ada.
 5. Untuk potensi penggabungan, tuliskan sebagai 1 pertanyaan eksplorasi atau sudut pandang perbandingan yang proporsional (bukan tesis universal yang mengada-ada).`;
 
-  const { data: result, modelUsed, fallbackUsed, aiTrace } = await callGeminiWithDelayedRetry(
-    apiKey,
-    async (ai, model, isFallback) => {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'Kamu adalah analis hubungan ide yang kritis dan jujur di Noesis. Jika dua catatan memang nyambung erat, jelaskan dengan jernih; jika hanya bersinggungan tipis atau berbeda konteks, katakan apa adanya tanpa melebih-lebihkan klaim.',
-          responseMimeType: 'application/json',
-          thinkingConfig: {
-            thinkingLevel: isFallback ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+  const { data: rawResult, providerUsed, modelUsed, fallbackUsed, aiTrace } =
+    await callAiWithDelayedRetry(envOrKey, aiRouting, {
+      systemInstruction:
+        'Kamu adalah analis hubungan ide yang kritis dan jujur di Noesis. Jika dua catatan memang nyambung erat, jelaskan dengan jernih; jika hanya bersinggungan tipis atau berbeda konteks, katakan apa adanya tanpa melebih-lebihkan klaim.',
+      prompt,
+      responseFormat: 'json',
+      thinkingLevel: 'LOW',
+      geminiSchema: {
+        type: Type.OBJECT,
+        properties: {
+          relationshipType: {
+            type: Type.STRING,
+            description:
+              "Salah satu dari: 'complementary', 'expanding', 'contrasting', 'foundational', 'loose'",
           },
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              relationshipType: {
-                type: Type.STRING,
-                description:
-                  "Salah satu dari: 'complementary', 'expanding', 'contrasting', 'foundational', 'loose'",
-              },
-              similaritySummary: {
-                type: Type.STRING,
-                description:
-                  'Kesamaan atau irisan nyata antara Item A dan Item B dalam 1 kalimat yang terkalibrasi (tidak melampaui teks).',
-              },
-              connectionInsight: {
-                type: Type.STRING,
-                description:
-                  'Penjelasan jujur apakah keduanya saling melengkapi, memperluas, bertentangan, atau hanya bersinggungan longgar beserta batasan konteksnya (1-2 kalimat).',
-              },
-              synthesisPotential: {
-                type: Type.STRING,
-                description:
-                  '1 pertanyaan eksplorasi atau sudut pandang perbandingan yang proporsional bila keduanya ingin ditinjau bersama (bukan kesimpulan mutlak).',
-              },
-            },
-            required: ['relationshipType', 'similaritySummary', 'connectionInsight', 'synthesisPotential'],
+          similaritySummary: {
+            type: Type.STRING,
+            description:
+              'Kesamaan atau irisan nyata antara Item A dan Item B dalam 1 kalimat yang terkalibrasi (tidak melampaui teks).',
+          },
+          connectionInsight: {
+            type: Type.STRING,
+            description:
+              'Penjelasan jujur apakah keduanya saling melengkapi, memperluas, bertentangan, atau hanya bersinggungan longgar beserta batasan konteksnya (1-2 kalimat).',
+          },
+          synthesisPotential: {
+            type: Type.STRING,
+            description:
+              '1 pertanyaan eksplorasi atau sudut pandang perbandingan yang proporsional bila keduanya ingin ditinjau bersama (bukan kesimpulan mutlak).',
           },
         },
-      });
+        required: [
+          'relationshipType',
+          'similaritySummary',
+          'connectionInsight',
+          'synthesisPotential',
+        ],
+      },
+      jsonShapeHint: `{
+  "relationshipType": "complementary" | "expanding" | "contrasting" | "foundational" | "loose",
+  "similaritySummary": "string (1 kalimat kesamaan nyata)",
+  "connectionInsight": "string (1-2 kalimat penjelasan hubungan & batasan)",
+  "synthesisPotential": "string (1 pertanyaan eksplorasi/perbandingan)"
+}`,
+    });
 
-      const text = response.text?.trim();
-      if (!text) {
-        throw new Error('Model mengembalikan respons kosong.');
-      }
-      return JSON.parse(text);
-    }
-  );
+  const validRelTypes = new Set([
+    'complementary',
+    'expanding',
+    'contrasting',
+    'foundational',
+    'loose',
+  ]);
+  const relRaw = String(rawResult?.relationshipType || 'loose').trim().toLowerCase();
 
-  return { success: true, modelUsed, fallbackUsed, aiTrace, result };
+  const result = {
+    relationshipType: validRelTypes.has(relRaw) ? relRaw : 'loose',
+    similaritySummary: String(rawResult?.similaritySummary || '').trim(),
+    connectionInsight: String(rawResult?.connectionInsight || '').trim(),
+    synthesisPotential: String(rawResult?.synthesisPotential || '').trim(),
+  };
+
+  return { success: true, providerUsed, modelUsed, fallbackUsed, aiTrace, result };
 }
 
 export async function summarizeClusterWithGemini(
-  apiKey: string | undefined,
-  body: { items?: any[] }
+  envOrKey: AiServerEnv | string | undefined,
+  body: { items?: any[]; aiRouting?: unknown }
 ) {
-  const { items } = body || {};
+  const { items, aiRouting } = body || {};
 
   if (!Array.isArray(items) || items.length < 2) {
     throw new DiscoverApiError('Minimal 2 item diperlukan untuk merangkum tema cluster.', 400);
@@ -519,52 +339,50 @@ Tugas & Aturan Kejujuran:
 2. Berikan deskripsi benang merahnya (1-2 kalimat jujur). Jika ada satu atau beberapa catatan yang sebenarnya agak melenceng/berbeda ranah dari mayoritas kelompok, SEBUTKAN secara eksplisit agar pengguna bisa mempertimbangkan untuk tidak menyertakannya ke Synthesis.
 3. Berikan 2-3 sudut pandang nyata yang muncul di dalamnya tanpa memperluas skala klaim melebihi teks asli.`;
 
-  const { data: result, modelUsed, fallbackUsed, aiTrace } = await callGeminiWithDelayedRetry(
-    apiKey,
-    async (ai, model, isFallback) => {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'Kamu adalah kurator arsip pengetahuan yang jujur di Noesis. Kamu tidak pernah memaksakan kesimpulan atau menyamaratakan catatan yang berbeda konteks menjadi satu klaim besar.',
-          responseMimeType: 'application/json',
-          thinkingConfig: {
-            thinkingLevel: isFallback ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+  const { data: rawResult, providerUsed, modelUsed, fallbackUsed, aiTrace } =
+    await callAiWithDelayedRetry(envOrKey, aiRouting, {
+      systemInstruction:
+        'Kamu adalah kurator arsip pengetahuan yang jujur di Noesis. Kamu tidak pernah memaksakan kesimpulan atau menyamaratakan catatan yang berbeda konteks menjadi satu klaim besar.',
+      prompt,
+      responseFormat: 'json',
+      thinkingLevel: 'LOW',
+      geminiSchema: {
+        type: Type.OBJECT,
+        properties: {
+          themeTitle: {
+            type: Type.STRING,
+            description: 'Nama tema tentatif dalam 2-5 kata yang proporsional dan tidak overclaiming.',
           },
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              themeTitle: {
-                type: Type.STRING,
-                description: 'Nama tema tentatif dalam 2-5 kata yang proporsional dan tidak overclaiming.',
-              },
-              themeDescription: {
-                type: Type.STRING,
-                description:
-                  'Penjelasan jujur 1-2 kalimat mengenai benang merah kelompok ini, termasuk menyebut bila ada item yang masih agak berbeda ranah/longgar kaitannya.',
-              },
-              keyAngles: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description:
-                  '2 sampai 3 sudut pandang spesifik yang benar-benar terkandung dalam kelompok ini tanpa generalisasi berlebih.',
-              },
-            },
-            required: ['themeTitle', 'themeDescription', 'keyAngles'],
+          themeDescription: {
+            type: Type.STRING,
+            description:
+              'Penjelasan jujur 1-2 kalimat mengenai benang merah kelompok ini, termasuk menyebut bila ada item yang masih agak berbeda ranah/longgar kaitannya.',
+          },
+          keyAngles: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description:
+              '2 sampai 3 sudut pandang spesifik yang benar-benar terkandung dalam kelompok ini tanpa generalisasi berlebih.',
           },
         },
-      });
+        required: ['themeTitle', 'themeDescription', 'keyAngles'],
+      },
+      jsonShapeHint: `{
+  "themeTitle": "string (2-5 kata nama tema tentatif)",
+  "themeDescription": "string (1-2 kalimat benang merah & catatan perbedaan)",
+  "keyAngles": ["string", "string"]
+}`,
+    });
 
-      const text = response.text?.trim();
-      if (!text) {
-        throw new Error('Model mengembalikan respons kosong.');
-      }
-      return JSON.parse(text);
-    }
-  );
+  const result = {
+    themeTitle: String(rawResult?.themeTitle || 'Tema Kelompok').trim(),
+    themeDescription: String(rawResult?.themeDescription || '').trim(),
+    keyAngles: Array.isArray(rawResult?.keyAngles)
+      ? rawResult.keyAngles.map((k: any) => String(k || '').trim()).filter(Boolean).slice(0, 4)
+      : [],
+  };
 
-  return { success: true, modelUsed, fallbackUsed, aiTrace, result };
+  return { success: true, providerUsed, modelUsed, fallbackUsed, aiTrace, result };
 }
 
 const normalizeTagSlug = (raw: string): string => {
@@ -625,7 +443,7 @@ const buildSmartTaggingExcerpt = (
 };
 
 export async function suggestTagsWithGemini(
-  apiKey: string | undefined,
+  envOrKey: AiServerEnv | string | undefined,
   body: {
     kind?: 'note' | 'fragment';
     title?: string;
@@ -636,6 +454,7 @@ export async function suggestTagsWithGemini(
     existingTags?: string[];
     maxSuggestions?: number;
     maxTotalTags?: number;
+    aiRouting?: unknown;
   }
 ) {
   const {
@@ -648,6 +467,7 @@ export async function suggestTagsWithGemini(
     existingTags = [],
     maxSuggestions = 3,
     maxTotalTags = 5,
+    aiRouting,
   } = body || {};
 
   const cleanTitle = String(title || '').trim();
@@ -719,45 +539,34 @@ ATURAN KETAT PEMILIHAN TAG:
 5. DILARANG mengulang tag yang ada di "Tag yang SUDAH terpasang".
 6. Hindari tag yang terlalu umum/hampa seperti 'catatan', 'note', 'tulisan', 'umum', atau 'refleksi-diri' kecuali memang spesifik relevan dengan gaya arsip pengguna.`;
 
-  const { data: result, modelUsed, fallbackUsed, aiTrace } = await callGeminiWithDelayedRetry(
-    apiKey,
-    async (ai, model, isFallback) => {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'Kamu adalah pustakawan pengetahuan berbahasa Indonesia di Noesis yang teliti membuat taksonomi tag Bahasa Indonesia yang rapi, konsisten, dan tidak berlebihan.',
-          responseMimeType: 'application/json',
-          thinkingConfig: {
-            thinkingLevel: isFallback ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+  const { data: result, providerUsed, modelUsed, fallbackUsed, aiTrace } =
+    await callAiWithDelayedRetry(envOrKey, aiRouting, {
+      systemInstruction:
+        'Kamu adalah pustakawan pengetahuan berbahasa Indonesia di Noesis yang teliti membuat taksonomi tag Bahasa Indonesia yang rapi, konsisten, dan tidak berlebihan.',
+      prompt,
+      responseFormat: 'json',
+      thinkingLevel: 'LOW',
+      geminiSchema: {
+        type: Type.OBJECT,
+        properties: {
+          suggestedTags: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: `Daftar 1 sampai ${targetCount} tag singkat berbahasa Indonesia dalam huruf kecil tanpa tanda pagar # (kecuali tag existing yang sudah cocok).`,
           },
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              suggestedTags: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: `Daftar 1 sampai ${targetCount} tag singkat berbahasa Indonesia dalam huruf kecil tanpa tanda pagar # (kecuali tag existing yang sudah cocok).`,
-              },
-              reasoning: {
-                type: Type.STRING,
-                description:
-                  'Penjelasan sangat singkat 1 kalimat kenapa tag tersebut dipilih (sebutkan jika mengambil tag yang sudah ada di workspace).',
-              },
-            },
-            required: ['suggestedTags', 'reasoning'],
+          reasoning: {
+            type: Type.STRING,
+            description:
+              'Penjelasan sangat singkat 1 kalimat kenapa tag tersebut dipilih (sebutkan jika mengambil tag yang sudah ada di workspace).',
           },
         },
-      });
-
-      const text = response.text?.trim();
-      if (!text) {
-        throw new Error('Model mengembalikan respons kosong.');
-      }
-      return JSON.parse(text);
-    }
-  );
+        required: ['suggestedTags', 'reasoning'],
+      },
+      jsonShapeHint: `{
+  "suggestedTags": ["tag-satu", "tag-dua"],
+  "reasoning": "string (1 kalimat alasan pemilihan tag)"
+}`,
+    });
 
   const cleanedSuggestions: string[] = [];
   const seen = new Set<string>(normalizedCurrent);
@@ -775,6 +584,7 @@ ATURAN KETAT PEMILIHAN TAG:
 
   return {
     success: true,
+    providerUsed,
     modelUsed,
     fallbackUsed,
     aiTrace,
@@ -799,7 +609,7 @@ export type WritingAssistActionType =
   | 'custom';
 
 export async function assistWritingWithGemini(
-  apiKey: string | undefined,
+  envOrKey: AiServerEnv | string | undefined,
   body: {
     contextKind?: 'note' | 'project';
     mode?: 'selection' | 'cursor';
@@ -814,6 +624,7 @@ export async function assistWritingWithGemini(
     sectionTitle?: string;
     previousSectionSnippet?: string;
     noteType?: string;
+    aiRouting?: unknown;
   }
 ) {
   const {
@@ -824,12 +635,12 @@ export async function assistWritingWithGemini(
     selectedText = '',
     title = '',
     surroundingBefore = '',
-    surroundingAfter = '',
     documentExcerpt = '',
     projectTitle = '',
     sectionTitle = '',
     previousSectionSnippet = '',
     noteType = 'thought',
+    aiRouting,
   } = body || {};
 
   const cleanSelected = String(selectedText || '').trim();
@@ -915,57 +726,46 @@ ATURAN FORMAT & GAYA WAJIB:
 4. Output "resultHtml" HARUS berupa HTML bersih yang siap masuk ke editor Tiptap (<p>, <ul>, <li>, <strong>, <em>, <blockquote>, <h3>) tanpa tag <html>, <body>, atau <h1>.
 5. Output "plainText" adalah versi teks biasa yang bersih dan mudah dibaca jika user menyalin ke clipboard.`;
 
-  const { data: result, modelUsed, fallbackUsed, aiTrace } = await callGeminiWithDelayedRetry(
-    apiKey,
-    async (ai, model, isFallback) => {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'Kamu adalah editor & pendamping menulis yang cerdas, ringkas, dan setia pada suara asli penulis di aplikasi Noesis. Kamu membantu menjernihkan dan mengembangkan tulisan tanpa pernah terdengar seperti template AI.',
-          responseMimeType: 'application/json',
-          thinkingConfig: {
-            thinkingLevel:
-              isFallback
-                ? ThinkingLevel.MINIMAL
-                : action === 'critique' || action === 'expand' || action === 'continue'
-                ? ThinkingLevel.MEDIUM
-                : ThinkingLevel.LOW,
+  const desiredThinking =
+    action === 'critique' || action === 'expand' || action === 'continue' ? 'MEDIUM' : 'LOW';
+
+  const { data: result, providerUsed, modelUsed, fallbackUsed, aiTrace } =
+    await callAiWithDelayedRetry(envOrKey, aiRouting, {
+      systemInstruction:
+        'Kamu adalah editor & pendamping menulis yang cerdas, ringkas, dan setia pada suara asli penulis di aplikasi Noesis. Kamu membantu menjernihkan dan mengembangkan tulisan tanpa pernah terdengar seperti template AI.',
+      prompt,
+      responseFormat: 'json',
+      thinkingLevel: desiredThinking,
+      geminiSchema: {
+        type: Type.OBJECT,
+        properties: {
+          resultHtml: {
+            type: Type.STRING,
+            description:
+              'Hasil tulisan/tanggapan dalam HTML bersih siap-pakai untuk Tiptap (<p>, <ul>, <li>, <strong>, <em>, <blockquote>).',
           },
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              resultHtml: {
-                type: Type.STRING,
-                description:
-                  'Hasil tulisan/tanggapan dalam HTML bersih siap-pakai untuk Tiptap (<p>, <ul>, <li>, <strong>, <em>, <blockquote>).',
-              },
-              plainText: {
-                type: Type.STRING,
-                description: 'Versi teks polos yang rapi dari hasil tersebut untuk kebutuhan salin.',
-              },
-              summaryNote: {
-                type: Type.STRING,
-                description:
-                  'Keterangan sangat singkat (maks 1 kalimat) tentang apa yang dilakukan pada teks.',
-              },
-            },
-            required: ['resultHtml', 'plainText', 'summaryNote'],
+          plainText: {
+            type: Type.STRING,
+            description: 'Versi teks polos yang rapi dari hasil tersebut untuk kebutuhan salin.',
+          },
+          summaryNote: {
+            type: Type.STRING,
+            description:
+              'Keterangan sangat singkat (maks 1 kalimat) tentang apa yang dilakukan pada teks.',
           },
         },
-      });
-
-      const text = response.text?.trim();
-      if (!text) {
-        throw new Error('Model mengembalikan respons kosong.');
-      }
-      return JSON.parse(text);
-    }
-  );
+        required: ['resultHtml', 'plainText', 'summaryNote'],
+      },
+      jsonShapeHint: `{
+  "resultHtml": "string (HTML bersih <p>, <ul>, <li>, <strong>, <em>, <blockquote>)",
+  "plainText": "string (versi teks polos)",
+  "summaryNote": "string (maks 1 kalimat keterangan ringkas)"
+}`,
+    });
 
   return {
     success: true,
+    providerUsed,
     modelUsed,
     fallbackUsed,
     aiTrace,
@@ -979,7 +779,7 @@ ATURAN FORMAT & GAYA WAJIB:
 }
 
 export async function generateProjectOutlineWithGemini(
-  apiKey: string | undefined,
+  envOrKey: AiServerEnv | string | undefined,
   body: {
     projectTitle?: string;
     projectDescription?: string;
@@ -993,6 +793,7 @@ export async function generateProjectOutlineWithGemini(
       tags?: string[];
     }[];
     userGuidance?: string;
+    aiRouting?: unknown;
   }
 ) {
   const {
@@ -1001,6 +802,7 @@ export async function generateProjectOutlineWithGemini(
     existingSections = [],
     materials = [],
     userGuidance = '',
+    aiRouting,
   } = body || {};
 
   const cleanTitle = String(projectTitle || '').trim();
@@ -1062,61 +864,56 @@ ATURAN PENYUSUNAN KERANGKA:
    - "materialRefs": Daftar judul bahan tertaut (persis dari daftar di atas) yang paling relevan untuk dipakai di bagian ini (kosongkan array [] jika tidak ada bahan tertaut).
 4. "strategyNote": 1 kalimat ringkas menjelaskan alur logika kerangka ini secara keseluruhan.`;
 
-  const { data: result, modelUsed, fallbackUsed, aiTrace } = await callGeminiWithDelayedRetry(
-    apiKey,
-    async (ai, model, isFallback) => {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'Kamu adalah arsitek struktur tulisan di Noesis. Tugasmu merancang kerangka bab/bagian yang runtut, logis, dan terhubung erat dengan bahan catatan pengguna dalam Bahasa Indonesia.',
-          responseMimeType: 'application/json',
-          thinkingConfig: {
-            thinkingLevel: isFallback ? ThinkingLevel.MINIMAL : ThinkingLevel.MEDIUM,
+  const { data: result, providerUsed, modelUsed, fallbackUsed, aiTrace } =
+    await callAiWithDelayedRetry(envOrKey, aiRouting, {
+      systemInstruction:
+        'Kamu adalah arsitek struktur tulisan di Noesis. Tugasmu merancang kerangka bab/bagian yang runtut, logis, dan terhubung erat dengan bahan catatan pengguna dalam Bahasa Indonesia.',
+      prompt,
+      responseFormat: 'json',
+      thinkingLevel: 'MEDIUM',
+      geminiSchema: {
+        type: Type.OBJECT,
+        properties: {
+          strategyNote: {
+            type: Type.STRING,
+            description: 'Penjelasan 1 kalimat tentang logika alur kerangka.',
           },
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              strategyNote: {
-                type: Type.STRING,
-                description: 'Penjelasan 1 kalimat tentang logika alur kerangka.',
-              },
-              sections: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    title: {
-                      type: Type.STRING,
-                      description: 'Judul bagian/bab yang singkat dan tajam.',
-                    },
-                    summary: {
-                      type: Type.STRING,
-                      description: '1 kalimat fokus bahasan untuk bagian ini.',
-                    },
-                    materialRefs: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                      description: 'Judul bahan tertaut yang relevan untuk bagian ini.',
-                    },
-                  },
-                  required: ['title', 'summary', 'materialRefs'],
+          sections: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                title: {
+                  type: Type.STRING,
+                  description: 'Judul bagian/bab yang singkat dan tajam.',
+                },
+                summary: {
+                  type: Type.STRING,
+                  description: '1 kalimat fokus bahasan untuk bagian ini.',
+                },
+                materialRefs: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'Judul bahan tertaut yang relevan untuk bagian ini.',
                 },
               },
+              required: ['title', 'summary', 'materialRefs'],
             },
-            required: ['strategyNote', 'sections'],
           },
         },
-      });
-
-      const text = response.text?.trim();
-      if (!text) {
-        throw new Error('Model mengembalikan respons kosong.');
-      }
-      return JSON.parse(text);
+        required: ['strategyNote', 'sections'],
+      },
+      jsonShapeHint: `{
+  "strategyNote": "string (1 kalimat logika alur kerangka)",
+  "sections": [
+    {
+      "title": "string (judul bagian maks 8 kata)",
+      "summary": "string (1 kalimat fokus bahasan)",
+      "materialRefs": ["string (judul bahan relevan)"]
     }
-  );
+  ]
+}`,
+    });
 
   const normalizedSections = Array.isArray(result?.sections)
     ? result.sections
@@ -1137,6 +934,7 @@ ATURAN PENYUSUNAN KERANGKA:
 
   return {
     success: true,
+    providerUsed,
     modelUsed,
     fallbackUsed,
     aiTrace,
@@ -1148,7 +946,7 @@ ATURAN PENYUSUNAN KERANGKA:
 }
 
 export async function askNoesisWithGemini(
-  apiKey: string | undefined,
+  envOrKey: AiServerEnv | string | undefined,
   body: {
     contextKind?: 'note' | 'project';
     title?: string;
@@ -1168,6 +966,7 @@ export async function askNoesisWithGemini(
       role?: 'user' | 'assistant';
       text?: string;
     }[];
+    aiRouting?: unknown;
   }
 ) {
   const {
@@ -1180,17 +979,21 @@ export async function askNoesisWithGemini(
     documentText = '',
     attachments = [],
     messages = [],
+    aiRouting,
   } = body || {};
 
   const normalizedMessages = (Array.isArray(messages) ? messages : [])
     .map((m) => ({
-      role: m?.role === 'assistant' ? ('model' as const) : ('user' as const),
+      role: m?.role === 'assistant' ? ('assistant' as const) : ('user' as const),
       text: String(m?.text || '').trim(),
     }))
     .filter((m) => m.text.length > 0)
     .slice(-14);
 
-  if (normalizedMessages.length === 0 || normalizedMessages[normalizedMessages.length - 1].role !== 'user') {
+  if (
+    normalizedMessages.length === 0 ||
+    normalizedMessages[normalizedMessages.length - 1].role !== 'user'
+  ) {
     throw new DiscoverApiError('Tuliskan pertanyaan atau pesan terlebih dahulu.', 400);
   }
 
@@ -1251,37 +1054,20 @@ ${focusSection}${
       : ''
   }`;
 
-  // Gemini multi-turn contents must start with a 'user' turn
   const firstUserIdx = normalizedMessages.findIndex((m) => m.role === 'user');
-  const conversationContents = normalizedMessages.slice(firstUserIdx).map((m) => ({
-    role: m.role,
-    parts: [{ text: m.text }],
-  }));
+  const conversationMessages = normalizedMessages.slice(firstUserIdx);
 
-  const { data: reply, modelUsed, fallbackUsed, aiTrace } = await callGeminiWithDelayedRetry(
-    apiKey,
-    async (ai, model, isFallback) => {
-      const response = await ai.models.generateContent({
-        model,
-        contents: conversationContents,
-        config: {
-          systemInstruction,
-          thinkingConfig: {
-            thinkingLevel: isFallback ? ThinkingLevel.MINIMAL : ThinkingLevel.MEDIUM,
-          },
-        },
-      });
-
-      const text = response.text?.trim();
-      if (!text) {
-        throw new Error('Model mengembalikan respons kosong.');
-      }
-      return text;
-    }
-  );
+  const { data: reply, providerUsed, modelUsed, fallbackUsed, aiTrace } =
+    await callAiWithDelayedRetry<string>(envOrKey, aiRouting, {
+      systemInstruction,
+      messages: conversationMessages,
+      responseFormat: 'text',
+      thinkingLevel: 'MEDIUM',
+    });
 
   return {
     success: true,
+    providerUsed,
     modelUsed,
     fallbackUsed,
     aiTrace,
@@ -1297,10 +1083,8 @@ const cleanGeneratedTitle = (raw: string): string => {
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Remove leading markdown heading symbols or list prefixes
   title = title.replace(/^#+\s*/, '').replace(/^[-*•]\s*/, '').trim();
 
-  // Remove wrapping quotes/guillemets if the model returned them
   if (
     (title.startsWith('"') && title.endsWith('"')) ||
     (title.startsWith("'") && title.endsWith("'")) ||
@@ -1310,7 +1094,6 @@ const cleanGeneratedTitle = (raw: string): string => {
     title = title.slice(1, -1).trim();
   }
 
-  // Strip trailing period unless abbreviation-like ellipsis
   if (title.endsWith('.') && !title.endsWith('...')) {
     title = title.slice(0, -1).trim();
   }
@@ -1323,7 +1106,7 @@ const cleanGeneratedTitle = (raw: string): string => {
 };
 
 export async function suggestTitleWithGemini(
-  apiKey: string | undefined,
+  envOrKey: AiServerEnv | string | undefined,
   body: {
     kind?: 'note' | 'fragment';
     content?: string;
@@ -1331,6 +1114,7 @@ export async function suggestTitleWithGemini(
     source?: string;
     itemType?: string;
     tags?: string[];
+    aiRouting?: unknown;
   }
 ) {
   const {
@@ -1340,6 +1124,7 @@ export async function suggestTitleWithGemini(
     source = '',
     itemType = 'thought',
     tags = [],
+    aiRouting,
   } = body || {};
 
   const { text: excerptedContent, sampled, contentLength } = buildSmartTaggingExcerpt(
@@ -1385,39 +1170,27 @@ ATURAN KETAT JUDUL:
 3. Jangan gunakan tanda kutip di awal/akhir, jangan pakai format Markdown (#, **), dan jangan akhiri dengan tanda titik.
 4. Kembalikan hanya satu judul final paling kuat.`;
 
-  const { data: result, modelUsed, fallbackUsed, aiTrace } = await callGeminiWithDelayedRetry(
-    apiKey,
-    async (ai, model, isFallback) => {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'Kamu adalah editor pengetahuan pribadi di Noesis. Tugasmu merumuskan satu judul catatan yang ringkas, jernih, spesifik, dan memikat tanpa clickbait.',
-          responseMimeType: 'application/json',
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.MINIMAL,
-          },
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: {
-                type: Type.STRING,
-                description: 'Satu judul ringkas (3-9 kata, tanpa tanda kutip atau titik akhir).',
-              },
-            },
-            required: ['title'],
+  const { data: result, providerUsed, modelUsed, fallbackUsed, aiTrace } =
+    await callAiWithDelayedRetry(envOrKey, aiRouting, {
+      systemInstruction:
+        'Kamu adalah editor pengetahuan pribadi di Noesis. Tugasmu merumuskan satu judul catatan yang ringkas, jernih, spesifik, dan memikat tanpa clickbait.',
+      prompt,
+      responseFormat: 'json',
+      thinkingLevel: 'MINIMAL',
+      geminiSchema: {
+        type: Type.OBJECT,
+        properties: {
+          title: {
+            type: Type.STRING,
+            description: 'Satu judul ringkas (3-9 kata, tanpa tanda kutip atau titik akhir).',
           },
         },
-      });
-
-      const text = response.text?.trim();
-      if (!text) {
-        throw new Error('Model mengembalikan respons kosong.');
-      }
-      return JSON.parse(text);
-    }
-  );
+        required: ['title'],
+      },
+      jsonShapeHint: `{
+  "title": "string (3-9 kata tanpa tanda kutip atau titik akhir)"
+}`,
+    });
 
   const generatedTitle = cleanGeneratedTitle(result?.title || '');
   if (!generatedTitle) {
@@ -1426,6 +1199,7 @@ ATURAN KETAT JUDUL:
 
   return {
     success: true,
+    providerUsed,
     modelUsed,
     fallbackUsed,
     aiTrace,
@@ -1436,5 +1210,3 @@ ATURAN KETAT JUDUL:
     },
   };
 }
-
-

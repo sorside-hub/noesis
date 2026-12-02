@@ -16,7 +16,10 @@ import {
   CopilotContextAttachment,
   AskNoesisResult,
   AiExecutionTrace,
+  AiProviderId,
+  AiHealthStatus,
 } from '../types';
+import { loadStoredAiRouting } from './aiRoutingStorage';
 import { cleanTextForEmbedding } from './cloudflareEmbedding';
 import { VectorMapResult } from './supabase';
 
@@ -579,6 +582,15 @@ export const parseLegacySynthesisFooterItems = (
   return items;
 };
 
+export const fetchAiHealthStatus = async (): Promise<AiHealthStatus> => {
+  const res = await fetch('/api/health', { method: 'GET' });
+  const raw = await res.text();
+  if (!res.ok) {
+    throw new Error(`Gagal memeriksa status AI server (HTTP ${res.status}).`);
+  }
+  return JSON.parse(raw) as AiHealthStatus;
+};
+
 export const requestSynthesizeDocument = async (payload: {
   topic?: string;
   style: SynthesisStyle;
@@ -598,6 +610,7 @@ export const requestSynthesizeDocument = async (payload: {
 
   return {
     ...json.result,
+    providerUsed: json.providerUsed,
     modelUsed: json.modelUsed,
     fallbackUsed: json.fallbackUsed,
     aiTrace: json.aiTrace,
@@ -609,10 +622,19 @@ async function postAiJson<T = any>(
   body: unknown,
   fallbackError: string
 ): Promise<T> {
+  const baseBody =
+    body && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, any>)
+      : {};
+  const bodyWithRouting =
+    baseBody.aiRouting !== undefined
+      ? baseBody
+      : { ...baseBody, aiRouting: loadStoredAiRouting() };
+
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(bodyWithRouting),
   });
 
   const rawText = await res.text();
@@ -653,6 +675,7 @@ export const requestAnalyzeConnection = async (
 
   return {
     ...json.result,
+    providerUsed: json.providerUsed,
     modelUsed: json.modelUsed,
     fallbackUsed: json.fallbackUsed,
     aiTrace: json.aiTrace,
@@ -670,6 +693,7 @@ export const requestSummarizeCluster = async (
 
   return {
     ...json.result,
+    providerUsed: json.providerUsed,
     modelUsed: json.modelUsed,
     fallbackUsed: json.fallbackUsed,
     aiTrace: json.aiTrace,
@@ -727,6 +751,7 @@ export const requestSuggestTags = async (payload: {
 
   return {
     ...json.result,
+    providerUsed: json.providerUsed,
     modelUsed: json.modelUsed,
     fallbackUsed: json.fallbackUsed,
     aiTrace: json.aiTrace,
@@ -737,6 +762,7 @@ export interface TitleSuggestionResult {
   title: string;
   sampled?: boolean;
   contentLength?: number;
+  providerUsed?: AiProviderId;
   modelUsed?: string;
   fallbackUsed?: boolean;
   aiTrace?: AiExecutionTrace;
@@ -760,6 +786,7 @@ export const requestSuggestTitle = async (payload: {
     title: String(json?.result?.title || '').trim(),
     sampled: Boolean(json?.result?.sampled),
     contentLength: typeof json?.result?.contentLength === 'number' ? json.result.contentLength : undefined,
+    providerUsed: json.providerUsed,
     modelUsed: json.modelUsed,
     fallbackUsed: json.fallbackUsed,
     aiTrace: json.aiTrace,
@@ -789,6 +816,7 @@ export const requestWritingAssist = async (payload: {
 
   return {
     ...json.result,
+    providerUsed: json.providerUsed,
     modelUsed: json.modelUsed,
     fallbackUsed: json.fallbackUsed,
     aiTrace: json.aiTrace,
@@ -817,6 +845,7 @@ export const requestProjectOutline = async (payload: {
 
   return {
     ...json.result,
+    providerUsed: json.providerUsed,
     modelUsed: json.modelUsed,
     fallbackUsed: json.fallbackUsed,
     aiTrace: json.aiTrace,
@@ -842,6 +871,7 @@ export const requestAskNoesis = async (payload: {
 
   return {
     reply: String(json?.result?.reply || ''),
+    providerUsed: json.providerUsed,
     modelUsed: json.modelUsed,
     fallbackUsed: json.fallbackUsed,
     aiTrace: json.aiTrace,
