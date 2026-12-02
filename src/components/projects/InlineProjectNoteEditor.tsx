@@ -8,9 +8,16 @@ import { Note, WritingAssistAction } from '../../types';
 import { useNoesis } from '../../context/NoesisContext';
 import { cleanTextForEmbedding } from '../../lib/cloudflareEmbedding';
 import { useVirtualKeyboardOpen } from '../../hooks/useVirtualKeyboardOpen';
+import { useEditorFormatState } from '../../hooks/useEditorFormatState';
 import { useBackOverlay } from '../../hooks/useBackOverlay';
 import { createTiptapClipboardProps } from '../../lib/tiptapClipboard';
 import { isWikilinkAllowedUri } from '../../lib/wikilinks';
+import {
+  applyWebLinkToEditor,
+  computeFloatingPopoverStyle,
+  formatWebUrlDisplay,
+  normalizeWebUrl,
+} from '../../lib/webLinks';
 import {
   Bold,
   Italic,
@@ -33,6 +40,9 @@ import {
   MessageSquareText,
   Maximize2,
   X,
+  Globe,
+  ArrowUpRight,
+  Pencil,
 } from 'lucide-react';
 import {
   EditorAiSheet,
@@ -78,6 +88,13 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
   const [isEditorFocused, setIsEditorFocused] = useState(false);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
+  const [linkLabel, setLinkLabel] = useState('');
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [activeWebLinkPopover, setActiveWebLinkPopover] = useState<{
+    href: string;
+    title: string;
+    coords: { left: number; top: number; bottom: number };
+  } | null>(null);
   const [showImageDialog, setShowImageDialog] = useState(false);
   const [imageCaption, setImageCaption] = useState('');
   const [showAiSheet, setShowAiSheet] = useState(false);
@@ -148,6 +165,26 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
       },
       scrollThreshold: { top: 24, right: 0, bottom: 32, left: 0 },
       scrollMargin: { top: 24, right: 0, bottom: 32, left: 0 },
+      handleClick: (_view, _pos, event) => {
+        const anchor = (event.target as HTMLElement | null)?.closest?.('a');
+        if (!anchor) {
+          setActiveWebLinkPopover(null);
+          return false;
+        }
+        const safeHref = normalizeWebUrl(anchor.getAttribute('href'));
+        if (!safeHref) {
+          setActiveWebLinkPopover(null);
+          return false;
+        }
+        event.preventDefault();
+        const rect = anchor.getBoundingClientRect();
+        setActiveWebLinkPopover({
+          href: safeHref,
+          title: formatWebUrlDisplay(safeHref),
+          coords: { left: rect.left, top: rect.top, bottom: rect.bottom },
+        });
+        return false;
+      },
       ...clipboardProps,
     },
     onFocus: () => {
@@ -196,12 +233,18 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
       } else {
         setDesktopSelectionCoords((prev) => (prev === null ? prev : null));
       }
+      if (!ed.isActive('link')) {
+        setActiveWebLinkPopover(null);
+      }
       if (showAiSheetRef.current) {
         setAiSnapshot(captureEditorAiSnapshot(ed));
       }
     },
     onUpdate: ({ editor: ed }) => {
       setSlashTrigger(detectSlashCommandTrigger(ed));
+      if (!ed.isActive('link')) {
+        setActiveWebLinkPopover(null);
+      }
       if (ed.state.selection.empty) {
         setDesktopSelectionCoords(null);
       }
@@ -259,6 +302,8 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
       setTitle((prev) => (prev !== (note.title || '') ? note.title || '' : prev));
     }
   }, [note.id, note.content, note.title, editor]);
+
+  const formatState = useEditorFormatState(editor);
 
   // Desktop-only auto-focus title when creating a brand new note inline
   useEffect(() => {
@@ -389,16 +434,28 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
     flushNoteSaveRef.current(note.id);
   };
 
+  const handleOpenLinkDialog = useCallback(() => {
+    if (!editor || editor.isDestroyed) return;
+    const currentHref = (editor.getAttributes('link').href as string | undefined) || '';
+    setLinkUrl(normalizeWebUrl(currentHref) || '');
+    setLinkLabel('');
+    setLinkError(null);
+    setActiveWebLinkPopover(null);
+    setShowLinkDialog(true);
+  }, [editor]);
+
   const handleSetLink = useCallback(() => {
     if (!editor) return;
-    if (linkUrl.trim()) {
-      editor.chain().focus().extendMarkRange('link').setLink({ href: linkUrl.trim() }).run();
-    } else {
-      editor.chain().focus().extendMarkRange('link').unsetLink().run();
+    const result = applyWebLinkToEditor(editor, linkUrl, linkLabel);
+    if (!result.ok) {
+      setLinkError(result.error || 'URL tidak valid');
+      return;
     }
     setLinkUrl('');
+    setLinkLabel('');
+    setLinkError(null);
     setShowLinkDialog(false);
-  }, [editor, linkUrl]);
+  }, [editor, linkUrl, linkLabel]);
 
   const handleInsertMockImage = () => {
     if (!editor) return;
@@ -452,7 +509,7 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           type="button"
           onMouseDown={keepFocus}
           onClick={() => editor.chain().focus().undo().run()}
-          disabled={!editor.can().undo()}
+          disabled={!formatState.canUndo}
           aria-label="Undo"
           title="Undo"
           className={`${pad} rounded text-xs transition-colors text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C] disabled:opacity-35 disabled:pointer-events-none`}
@@ -463,7 +520,7 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           type="button"
           onMouseDown={keepFocus}
           onClick={() => editor.chain().focus().redo().run()}
-          disabled={!editor.can().redo()}
+          disabled={!formatState.canRedo}
           aria-label="Redo"
           title="Redo"
           className={`${pad} rounded text-xs transition-colors text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C] disabled:opacity-35 disabled:pointer-events-none`}
@@ -495,7 +552,7 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           onClick={() => editor.chain().focus().toggleBold().run()}
           aria-label="Bold"
           className={`${pad} rounded text-xs font-semibold transition-colors ${
-            editor.isActive('bold')
+            formatState.bold
               ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
               : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
           }`}
@@ -508,7 +565,7 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           onClick={() => editor.chain().focus().toggleItalic().run()}
           aria-label="Italic"
           className={`${pad} rounded text-xs transition-colors ${
-            editor.isActive('italic')
+            formatState.italic
               ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
               : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
           }`}
@@ -521,7 +578,7 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           onClick={() => editor.chain().focus().toggleUnderline().run()}
           aria-label="Underline"
           className={`${pad} rounded text-xs transition-colors ${
-            editor.isActive('underline')
+            formatState.underline
               ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
               : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
           }`}
@@ -537,7 +594,7 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
           aria-label="Heading 1"
           className={`${pad} rounded text-xs font-serif transition-colors ${
-            editor.isActive('heading', { level: 1 })
+            formatState.h1
               ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
               : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
           }`}
@@ -550,7 +607,7 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
           aria-label="Heading 2"
           className={`${pad} rounded text-xs font-serif transition-colors ${
-            editor.isActive('heading', { level: 2 })
+            formatState.h2
               ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
               : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
           }`}
@@ -563,7 +620,7 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
           aria-label="Heading 3"
           className={`${pad} rounded text-xs font-serif transition-colors ${
-            editor.isActive('heading', { level: 3 })
+            formatState.h3
               ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
               : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
           }`}
@@ -579,7 +636,7 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           onClick={() => editor.chain().focus().toggleBlockquote().run()}
           aria-label="Blockquote"
           className={`${pad} rounded text-xs transition-colors ${
-            editor.isActive('blockquote')
+            formatState.blockquote
               ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
               : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
           }`}
@@ -592,7 +649,7 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           onClick={() => editor.chain().focus().toggleBulletList().run()}
           aria-label="Bullet list"
           className={`${pad} rounded text-xs transition-colors ${
-            editor.isActive('bulletList')
+            formatState.bulletList
               ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
               : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
           }`}
@@ -605,7 +662,7 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           onClick={() => editor.chain().focus().toggleOrderedList().run()}
           aria-label="Numbered list"
           className={`${pad} rounded text-xs transition-colors ${
-            editor.isActive('orderedList')
+            formatState.orderedList
               ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
               : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
           }`}
@@ -618,10 +675,10 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
         <button
           type="button"
           onMouseDown={keepFocus}
-          onClick={() => setShowLinkDialog(true)}
+          onClick={handleOpenLinkDialog}
           aria-label="Add link"
           className={`${pad} rounded text-xs transition-colors ${
-            editor.isActive('link')
+            formatState.link
               ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
               : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
           }`}
@@ -762,32 +819,85 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
 
       {/* Link Dialog */}
       {showLinkDialog && (
-        <div className="absolute top-20 left-1/2 -translate-x-1/2 z-40 w-[min(19rem,calc(100%-1.5rem))] p-3 bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] rounded-xl shadow-xl">
-          <p className="text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] mb-2">
+        <div className="absolute top-20 left-1/2 -translate-x-1/2 z-40 w-[min(19rem,calc(100%-1.5rem))] p-3 bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] rounded-xl shadow-xl space-y-2">
+          <p className="text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1]">
             Insert Web Hyperlink
           </p>
           <input
             type="url"
             value={linkUrl}
-            onChange={(e) => setLinkUrl(e.target.value)}
+            onChange={(e) => {
+              setLinkUrl(e.target.value);
+              if (linkError) setLinkError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleSetLink();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setShowLinkDialog(false);
+              }
+            }}
             placeholder="https://example.com/essay"
-            className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412] mb-2"
+            autoFocus
+            className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
           />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShowLinkDialog(false)}
-              className="text-xs px-2 py-1 text-[#6B635B] dark:text-[#A8A196] hover:underline"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSetLink}
-              className="text-xs px-3 py-1 bg-[#9A3412] dark:bg-[#EA580C] text-white rounded-md hover:bg-[#78280E]"
-            >
-              Apply Link
-            </button>
+          {editor && editor.state.selection.empty && !formatState.link && (
+            <input
+              type="text"
+              value={linkLabel}
+              onChange={(e) => setLinkLabel(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleSetLink();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setShowLinkDialog(false);
+                }
+              }}
+              placeholder="Teks tautan (opsional)"
+              className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
+            />
+          )}
+          {linkError && (
+            <p className="text-[11px] text-red-600 dark:text-red-400">{linkError}</p>
+          )}
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              {formatState.link && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    editor.chain().focus().extendMarkRange('link').unsetLink().run();
+                    setLinkUrl('');
+                    setLinkLabel('');
+                    setLinkError(null);
+                    setShowLinkDialog(false);
+                  }}
+                  className="text-xs px-2 py-1 text-red-600 dark:text-red-400 hover:underline"
+                >
+                  Lepas
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowLinkDialog(false)}
+                className="text-xs px-2 py-1 text-[#6B635B] dark:text-[#A8A196] hover:underline"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSetLink}
+                className="text-xs px-3 py-1 bg-[#9A3412] dark:bg-[#EA580C] text-white rounded-md hover:bg-[#78280E]"
+              >
+                Apply Link
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -887,6 +997,57 @@ export const InlineProjectNoteEditor: React.FC<InlineProjectNoteEditorProps> = (
           >
             <Sparkles size={13} />
             <span>AI Pendamping</span>
+          </button>
+        </div>
+      )}
+
+      {/* Active Web URL Quick Action Popover */}
+      {activeWebLinkPopover && !showAiSheet && (
+        <div
+          style={computeFloatingPopoverStyle(activeWebLinkPopover.coords)}
+          onMouseDown={(e) => e.preventDefault()}
+          className="fixed z-40 max-w-[min(21rem,calc(100vw-1.5rem))] px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] shadow-xl flex items-center gap-2 animate-in fade-in duration-100"
+        >
+          <Globe size={13} className="text-[#9A3412] dark:text-[#EA580C] shrink-0" />
+          <span className="font-mono text-[11px] text-[#221F1D] dark:text-[#EDE8E1] truncate max-w-[145px]">
+            {activeWebLinkPopover.title}
+          </span>
+          <a
+            href={activeWebLinkPopover.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => setActiveWebLinkPopover(null)}
+            className="px-2 py-1 rounded-lg bg-[#9A3412] dark:bg-[#EA580C] text-white text-[11px] font-medium hover:bg-[#78280E] dark:hover:bg-[#C2410C] transition-colors flex items-center gap-1 shrink-0"
+          >
+            <span>Buka</span>
+            <ArrowUpRight size={11} />
+          </a>
+          <button
+            type="button"
+            onClick={() => {
+              setLinkUrl(activeWebLinkPopover.href);
+              setLinkLabel('');
+              setLinkError(null);
+              setActiveWebLinkPopover(null);
+              setShowLinkDialog(true);
+            }}
+            className="p-1 rounded-lg text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#F5EFEB] dark:hover:bg-[#272422] transition-colors shrink-0"
+            title="Ubah URL"
+            aria-label="Ubah URL"
+          >
+            <Pencil size={12} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              editor?.chain().focus().extendMarkRange('link').unsetLink().run();
+              setActiveWebLinkPopover(null);
+            }}
+            className="p-1 rounded-lg text-[#9C9388] hover:text-red-600 hover:bg-[#F5EFEB] dark:hover:bg-[#272422] transition-colors shrink-0"
+            title="Lepas tautan"
+            aria-label="Lepas tautan"
+          >
+            <X size={13} />
           </button>
         </div>
       )}

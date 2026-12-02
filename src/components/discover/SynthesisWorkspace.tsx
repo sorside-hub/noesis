@@ -5,6 +5,7 @@ import Underline from '@tiptap/extension-underline';
 import Link from '@tiptap/extension-link';
 import { useNoesis } from '../../context/NoesisContext';
 import { useBackOverlay } from '../../hooks/useBackOverlay';
+import { useEditorFormatState } from '../../hooks/useEditorFormatState';
 import { createTiptapClipboardProps } from '../../lib/tiptapClipboard';
 import { AiProcessBadge } from './AiProcessBadge';
 import {
@@ -351,6 +352,8 @@ export const SynthesisWorkspace: React.FC<SynthesisWorkspaceProps> = ({
       setDraftHtml(editor.getHTML());
     },
   });
+
+  const previewFormatState = useEditorFormatState(previewEditor);
 
   useEffect(() => {
     if (previewEditor && synthesisOutput) {
@@ -705,37 +708,37 @@ export const SynthesisWorkspace: React.FC<SynthesisWorkspaceProps> = ({
                   {
                     icon: Bold,
                     label: 'Bold',
-                    active: previewEditor.isActive('bold'),
+                    active: previewFormatState.bold,
                     action: () => previewEditor.chain().focus().toggleBold().run(),
                   },
                   {
                     icon: Italic,
                     label: 'Italic',
-                    active: previewEditor.isActive('italic'),
+                    active: previewFormatState.italic,
                     action: () => previewEditor.chain().focus().toggleItalic().run(),
                   },
                   {
                     icon: Heading2,
                     label: 'Heading 2',
-                    active: previewEditor.isActive('heading', { level: 2 }),
+                    active: previewFormatState.h2,
                     action: () => previewEditor.chain().focus().toggleHeading({ level: 2 }).run(),
                   },
                   {
                     icon: Heading3,
                     label: 'Heading 3',
-                    active: previewEditor.isActive('heading', { level: 3 }),
+                    active: previewFormatState.h3,
                     action: () => previewEditor.chain().focus().toggleHeading({ level: 3 }).run(),
                   },
                   {
                     icon: List,
                     label: 'List',
-                    active: previewEditor.isActive('bulletList'),
+                    active: previewFormatState.bulletList,
                     action: () => previewEditor.chain().focus().toggleBulletList().run(),
                   },
                   {
                     icon: Quote,
                     label: 'Quote',
-                    active: previewEditor.isActive('blockquote'),
+                    active: previewFormatState.blockquote,
                     action: () => previewEditor.chain().focus().toggleBlockquote().run(),
                   },
                 ].map((btn) => {

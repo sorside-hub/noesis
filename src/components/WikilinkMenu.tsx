@@ -116,46 +116,127 @@ export const WikilinkMenu: React.FC<WikilinkMenuProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [trigger, candidates, activeIndex, onSelect, onClose]);
 
-  if (!trigger) return null;
+  const [viewportTick, setViewportTick] = useState(0);
 
-  const safeLeft =
-    typeof window !== 'undefined'
-      ? Math.max(12, Math.min(trigger.coords.left, window.innerWidth - 300))
-      : 24;
-  const preferAbove =
-    typeof window !== 'undefined' && trigger.coords.bottom > window.innerHeight - 280;
-  const desktopTop = preferAbove
-    ? Math.max(60, trigger.coords.top - 252)
-    : trigger.coords.bottom + 8;
+  useEffect(() => {
+    if (!trigger || typeof window === 'undefined') return;
+    const handleViewportChange = () => setViewportTick((t) => t + 1);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', handleViewportChange);
+    vv?.addEventListener('scroll', handleViewportChange);
+    window.addEventListener('resize', handleViewportChange);
+    return () => {
+      vv?.removeEventListener('resize', handleViewportChange);
+      vv?.removeEventListener('scroll', handleViewportChange);
+      window.removeEventListener('resize', handleViewportChange);
+    };
+  }, [trigger]);
+
+  const layout = useMemo(() => {
+    if (!trigger || typeof window === 'undefined') {
+      return {
+        isMobile: false,
+        left: 24,
+        top: 80,
+        flipAbove: false,
+        listMaxHeight: 220,
+      };
+    }
+
+    const isMobile = window.innerWidth < 768;
+    const vv = window.visualViewport;
+    const vvTop = vv?.offsetTop ?? 0;
+    const vvHeight = vv?.height ?? window.innerHeight;
+    const vvBottom = vvTop + vvHeight;
+
+    const minTop = vvTop + (isMobile ? 54 : 58);
+    let maxBottom = vvBottom - (isMobile ? 10 : 16);
+
+    if (isMobile) {
+      const mobileToolbar = document.querySelector('[aria-label="Editor formatting toolbar"]');
+      if (mobileToolbar) {
+        const tbRect = mobileToolbar.getBoundingClientRect();
+        if (tbRect.height > 0 && tbRect.top > minTop) {
+          maxBottom = Math.min(maxBottom, tbRect.top - 8);
+        }
+      }
+    }
+
+    const cursorTop = trigger.coords.top;
+    const cursorBottom = trigger.coords.bottom;
+    const gap = 8;
+
+    const spaceBelow = Math.max(0, maxBottom - (cursorBottom + gap));
+    const spaceAbove = Math.max(0, (cursorTop - gap) - minTop);
+
+    // Hybrid Smart Flip:
+    // Show right below cursor (Obsidian-style) when there's comfortable room,
+    // and flip cleanly above cursor when near the mobile toolbar/keyboard.
+    const comfortableBelow = isMobile ? 144 : 220;
+    const flipAbove = spaceBelow < comfortableBelow && spaceAbove > spaceBelow;
+
+    const anchorTop = flipAbove
+      ? Math.min(maxBottom, cursorTop - gap)
+      : Math.max(minTop, cursorBottom + gap);
+
+    const availableSpace = flipAbove
+      ? Math.max(0, anchorTop - minTop)
+      : Math.max(0, maxBottom - anchorTop);
+
+    const idealListMax = isMobile ? 156 : 240;
+    const listMaxHeight = Math.max(64, Math.min(idealListMax, Math.floor(availableSpace - 40)));
+
+    const safeLeft = isMobile
+      ? 12
+      : Math.max(12, Math.min(trigger.coords.left, window.innerWidth - 300));
+
+    return {
+      isMobile,
+      left: safeLeft,
+      top: anchorTop,
+      flipAbove,
+      listMaxHeight,
+    };
+  }, [trigger, viewportTick]);
+
+  if (!trigger) return null;
 
   return (
     <div
       style={{
-        left: typeof window !== 'undefined' && window.innerWidth >= 768 ? safeLeft : undefined,
-        top: typeof window !== 'undefined' && window.innerWidth >= 768 ? desktopTop : undefined,
+        left: layout.left,
+        right: layout.isMobile ? 12 : undefined,
+        top: layout.top,
+        transform: layout.flipAbove ? 'translateY(-100%)' : undefined,
       }}
       onMouseDown={(e) => e.preventDefault()}
-      className="fixed z-40 left-3 right-3 bottom-14 md:bottom-auto md:right-auto md:w-72 rounded-xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] shadow-2xl overflow-hidden animate-in fade-in duration-100"
+      className="fixed z-40 md:w-72"
       role="listbox"
       aria-label="Tautkan catatan atau fragment"
     >
-      <div className="px-3 py-2 border-b border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between bg-[#FAF7F2] dark:bg-[#151413]">
-        <span className="text-[10px] font-mono uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] flex items-center gap-1.5">
-          <Link2 size={11} />
-          <span>Tautkan Catatan / Fragment</span>
-        </span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="p-0.5 rounded text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1]"
-          aria-label="Tutup menu tautan"
-        >
-          <X size={13} />
-        </button>
-      </div>
+      <div className="rounded-xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] shadow-2xl overflow-hidden animate-in fade-in duration-100">
+        <div className="px-3 py-1.5 sm:py-2 border-b border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 bg-[#FAF7F2] dark:bg-[#151413]">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] flex items-center gap-1.5 min-w-0">
+            <Link2 size={11} className="shrink-0" />
+            <span className="truncate normal-case">
+              {trigger.query.trim() ? `[[${trigger.query}` : 'Tautkan Catatan / Fragment'}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-0.5 rounded text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] shrink-0"
+            aria-label="Tutup menu tautan"
+          >
+            <X size={13} />
+          </button>
+        </div>
 
-      <div className="max-h-52 md:max-h-60 overflow-y-auto p-1.5 space-y-0.5">
-        {candidates.length === 0 ? (
+        <div
+          style={{ maxHeight: layout.listMaxHeight }}
+          className="overflow-y-auto overscroll-contain p-1.5 space-y-0.5"
+        >
+          {candidates.length === 0 ? (
           <p className="px-2.5 py-3 text-xs text-[#9C9388] dark:text-[#736C62] italic text-center">
             Tidak ada catatan atau fragment yang cocok.
           </p>
@@ -191,6 +272,7 @@ export const WikilinkMenu: React.FC<WikilinkMenuProps> = ({
             );
           })
         )}
+        </div>
       </div>
     </div>
   );

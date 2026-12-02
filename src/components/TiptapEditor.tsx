@@ -5,6 +5,7 @@ import Placeholder from '@tiptap/extension-placeholder';
 import Link from '@tiptap/extension-link';
 import Underline from '@tiptap/extension-underline';
 import { useNoesis } from '../context/NoesisContext';
+import { useEditorFormatState } from '../hooks/useEditorFormatState';
 import { ManualNoteType, NoteType, TagSuggestionResult, WritingAssistAction } from '../types';
 import {
   Bold,
@@ -41,9 +42,13 @@ import {
   MessageSquareText,
   Search,
   BookOpen,
+  Globe,
+  Pencil,
+  FolderKanban,
 } from 'lucide-react';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { fetchAllVectorEmbeddings, VectorMapResult } from '../lib/supabase';
+import { cleanTextForEmbedding } from '../lib/cloudflareEmbedding';
 import {
   computeRelatedNoteSuggestions,
   collectWorkspaceTags,
@@ -63,6 +68,12 @@ import {
   isWikilinkAllowedUri,
   parseWikilinkHref,
 } from '../lib/wikilinks';
+import {
+  applyWebLinkToEditor,
+  computeFloatingPopoverStyle,
+  formatWebUrlDisplay,
+  normalizeWebUrl,
+} from '../lib/webLinks';
 import {
   EditorAiSheet,
   SlashCommandMenu,
@@ -98,9 +109,11 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     unlinkRelatedNote,
     notes,
     fragments,
+    projects,
     approvedConnections,
     unlinkDiscoverConnection,
     openFragmentDrawer,
+    openProject,
     setActiveNoteId,
     setActiveView,
     navigateBack,
@@ -166,6 +179,8 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
   }, []);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
+  const [linkLabel, setLinkLabel] = useState('');
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [linkDialogMode, setLinkDialogMode] = useState<'url' | 'wikilink'>('url');
   const [wikilinkDialogQuery, setWikilinkDialogQuery] = useState('');
   const [showImageDialog, setShowImageDialog] = useState(false);
@@ -196,8 +211,9 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
   const [slashTrigger, setSlashTrigger] = useState<SlashTriggerMatch | null>(null);
   const [wikilinkTrigger, setWikilinkTrigger] = useState<WikilinkTriggerMatch | null>(null);
   const [activeWikilinkPopover, setActiveWikilinkPopover] = useState<{
-    kind: 'note' | 'fragment';
+    kind: 'note' | 'fragment' | 'web';
     id: string;
+    href?: string;
     title: string;
     coords: { left: number; top: number; bottom: number };
   } | null>(null);
@@ -293,37 +309,53 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
           setActiveWikilinkPopover(null);
           return false;
         }
-        const parsed = parseWikilinkHref(anchor.getAttribute('href'));
-        if (!parsed) {
-          setActiveWikilinkPopover(null);
+        const rawHref = anchor.getAttribute('href');
+        const parsed = parseWikilinkHref(rawHref);
+        if (parsed) {
+          event.preventDefault();
+          if (event.metaKey || event.ctrlKey) {
+            setActiveWikilinkPopover(null);
+            if (parsed.kind === 'note') {
+              setActiveNoteIdRef.current(parsed.id);
+            } else {
+              openFragmentDrawerRef.current(parsed.id);
+            }
+            return true;
+          }
+          const rect = anchor.getBoundingClientRect();
+          const resolvedTitle =
+            parsed.kind === 'note'
+              ? notesRef.current.find((n) => n.id === parsed.id)?.title?.trim() ||
+                anchor.textContent?.trim() ||
+                'Untitled Note'
+              : fragmentsRef.current.find((f) => f.id === parsed.id)?.title?.trim() ||
+                anchor.textContent?.trim() ||
+                'Untitled Fragment';
+
+          setActiveWikilinkPopover({
+            kind: parsed.kind,
+            id: parsed.id,
+            title: resolvedTitle,
+            coords: { left: rect.left, top: rect.top, bottom: rect.bottom },
+          });
           return false;
         }
-        event.preventDefault();
-        if (event.metaKey || event.ctrlKey) {
-          setActiveWikilinkPopover(null);
-          if (parsed.kind === 'note') {
-            setActiveNoteIdRef.current(parsed.id);
-          } else {
-            openFragmentDrawerRef.current(parsed.id);
-          }
-          return true;
-        }
-        const rect = anchor.getBoundingClientRect();
-        const resolvedTitle =
-          parsed.kind === 'note'
-            ? notesRef.current.find((n) => n.id === parsed.id)?.title?.trim() ||
-              anchor.textContent?.trim() ||
-              'Untitled Note'
-            : fragmentsRef.current.find((f) => f.id === parsed.id)?.title?.trim() ||
-              anchor.textContent?.trim() ||
-              'Untitled Fragment';
 
-        setActiveWikilinkPopover({
-          kind: parsed.kind,
-          id: parsed.id,
-          title: resolvedTitle,
-          coords: { left: rect.left, top: rect.top, bottom: rect.bottom },
-        });
+        const safeWebHref = normalizeWebUrl(rawHref);
+        if (safeWebHref) {
+          event.preventDefault();
+          const rect = anchor.getBoundingClientRect();
+          setActiveWikilinkPopover({
+            kind: 'web',
+            id: safeWebHref,
+            href: safeWebHref,
+            title: formatWebUrlDisplay(safeWebHref),
+            coords: { left: rect.left, top: rect.top, bottom: rect.bottom },
+          });
+          return false;
+        }
+
+        setActiveWikilinkPopover(null);
         return false;
       },
       ...clipboardProps,
@@ -410,6 +442,8 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     },
   });
 
+  const formatState = useEditorFormatState(editor);
+
   useEffect(() => {
     if (!slashTrigger) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -420,6 +454,54 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [slashTrigger]);
+
+  // Keep wikilink popup coords synced when editor scrolls or mobile keyboard opens/resizes
+  useEffect(() => {
+    if (!wikilinkTrigger || !editor || editor.isDestroyed) return;
+    const container = proseScrollRef.current;
+
+    const refreshTriggerCoords = () => {
+      if (!editor || editor.isDestroyed) return;
+      try {
+        const nextCoords = editor.view.coordsAtPos(wikilinkTrigger.to);
+        setWikilinkTrigger((prev) => {
+          if (!prev) return prev;
+          if (
+            Math.abs(prev.coords.left - nextCoords.left) < 1 &&
+            Math.abs(prev.coords.top - nextCoords.top) < 1 &&
+            Math.abs(prev.coords.bottom - nextCoords.bottom) < 1
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            coords: {
+              left: nextCoords.left,
+              top: nextCoords.top,
+              bottom: nextCoords.bottom,
+            },
+          };
+        });
+      } catch {
+        // Ignore transient selection coords errors
+      }
+    };
+
+    const raf = requestAnimationFrame(refreshTriggerCoords);
+    const vv = window.visualViewport;
+    container?.addEventListener('scroll', refreshTriggerCoords, { passive: true });
+    vv?.addEventListener('resize', refreshTriggerCoords);
+    vv?.addEventListener('scroll', refreshTriggerCoords);
+    window.addEventListener('resize', refreshTriggerCoords);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      container?.removeEventListener('scroll', refreshTriggerCoords);
+      vv?.removeEventListener('resize', refreshTriggerCoords);
+      vv?.removeEventListener('scroll', refreshTriggerCoords);
+      window.removeEventListener('resize', refreshTriggerCoords);
+    };
+  }, [wikilinkTrigger?.from, wikilinkTrigger?.to, editor]);
 
   // Keep caret comfortably visible inside scroll container when mobile keyboard opens/resizes
   useEffect(() => {
@@ -643,16 +725,36 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     setTimeout(() => setEmbedNotice(null), 3500);
   };
 
+  const handleOpenLinkDialog = useCallback(() => {
+    if (!editor || editor.isDestroyed) return;
+    const currentHref = (editor.getAttributes('link').href as string | undefined) || '';
+    const isCurrentWikilink = Boolean(parseWikilinkHref(currentHref));
+    setLinkError(null);
+    setLinkLabel('');
+    setWikilinkDialogQuery('');
+    if (isCurrentWikilink) {
+      setLinkDialogMode('wikilink');
+      setLinkUrl('');
+    } else {
+      setLinkDialogMode('url');
+      setLinkUrl(currentHref);
+    }
+    setActiveWikilinkPopover(null);
+    setShowLinkDialog(true);
+  }, [editor]);
+
   const handleSetLink = useCallback(() => {
     if (!editor) return;
-    if (linkUrl) {
-      editor.chain().focus().extendMarkRange('link').setLink({ href: linkUrl }).run();
-    } else {
-      editor.chain().focus().extendMarkRange('link').unsetLink().run();
+    const result = applyWebLinkToEditor(editor, linkUrl, linkLabel);
+    if (!result.ok) {
+      setLinkError(result.error || 'URL tidak valid');
+      return;
     }
     setLinkUrl('');
+    setLinkLabel('');
+    setLinkError(null);
     setShowLinkDialog(false);
-  }, [editor, linkUrl]);
+  }, [editor, linkUrl, linkLabel]);
 
   const handleInsertMockImage = () => {
     if (!editor) return;
@@ -836,6 +938,19 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     }
     return set;
   }, [activeNote, approvedConnections]);
+
+  const noteStats = useMemo(() => {
+    const plain = cleanTextForEmbedding(activeNote?.content || '').trim();
+    const words = plain ? plain.split(/\s+/).filter(Boolean).length : 0;
+    const chars = plain.length;
+    const readingMinutes = words > 0 ? Math.max(1, Math.ceil(words / 200)) : 0;
+    return { words, chars, readingMinutes };
+  }, [activeNote?.content]);
+
+  const usedInProjects = useMemo(() => {
+    if (!activeNote) return [];
+    return projects.filter((p) => Array.isArray(p.noteIds) && p.noteIds.includes(activeNote.id));
+  }, [activeNote, projects]);
 
   const combinedRelatedNotes = useMemo(() => {
     if (!activeNote) return [];
@@ -1251,7 +1366,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   type="button"
                   onMouseDown={keepFocus}
                   onClick={() => editor.chain().focus().undo().run()}
-                  disabled={!editor.can().undo()}
+                  disabled={!formatState.canUndo}
                   aria-label="Undo"
                   title="Undo"
                   className={`${pad} rounded text-xs transition-colors text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C] disabled:opacity-35 disabled:pointer-events-none`}
@@ -1262,7 +1377,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   type="button"
                   onMouseDown={keepFocus}
                   onClick={() => editor.chain().focus().redo().run()}
-                  disabled={!editor.can().redo()}
+                  disabled={!formatState.canRedo}
                   aria-label="Redo"
                   title="Redo"
                   className={`${pad} rounded text-xs transition-colors text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C] disabled:opacity-35 disabled:pointer-events-none`}
@@ -1295,7 +1410,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   onClick={() => editor.chain().focus().toggleBold().run()}
                   aria-label="Bold"
                   className={`${pad} rounded text-xs font-semibold transition-colors ${
-                    editor.isActive('bold')
+                    formatState.bold
                       ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
                       : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
                   }`}
@@ -1308,7 +1423,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   onClick={() => editor.chain().focus().toggleItalic().run()}
                   aria-label="Italic"
                   className={`${pad} rounded text-xs transition-colors ${
-                    editor.isActive('italic')
+                    formatState.italic
                       ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
                       : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
                   }`}
@@ -1321,7 +1436,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   onClick={() => editor.chain().focus().toggleUnderline().run()}
                   aria-label="Underline"
                   className={`${pad} rounded text-xs transition-colors ${
-                    editor.isActive('underline')
+                    formatState.underline
                       ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
                       : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
                   }`}
@@ -1337,7 +1452,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
                   aria-label="Heading 1"
                   className={`${pad} rounded text-xs font-serif transition-colors ${
-                    editor.isActive('heading', { level: 1 })
+                    formatState.h1
                       ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
                       : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
                   }`}
@@ -1350,7 +1465,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
                   aria-label="Heading 2"
                   className={`${pad} rounded text-xs font-serif transition-colors ${
-                    editor.isActive('heading', { level: 2 })
+                    formatState.h2
                       ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
                       : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
                   }`}
@@ -1363,7 +1478,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
                   aria-label="Heading 3"
                   className={`${pad} rounded text-xs font-serif transition-colors ${
-                    editor.isActive('heading', { level: 3 })
+                    formatState.h3
                       ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
                       : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
                   }`}
@@ -1379,7 +1494,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   onClick={() => editor.chain().focus().toggleBlockquote().run()}
                   aria-label="Blockquote"
                   className={`${pad} rounded text-xs transition-colors ${
-                    editor.isActive('blockquote')
+                    formatState.blockquote
                       ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
                       : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
                   }`}
@@ -1392,7 +1507,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   onClick={() => editor.chain().focus().toggleBulletList().run()}
                   aria-label="Bullet list"
                   className={`${pad} rounded text-xs transition-colors ${
-                    editor.isActive('bulletList')
+                    formatState.bulletList
                       ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
                       : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
                   }`}
@@ -1405,7 +1520,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   onClick={() => editor.chain().focus().toggleOrderedList().run()}
                   aria-label="Numbered list"
                   className={`${pad} rounded text-xs transition-colors ${
-                    editor.isActive('orderedList')
+                    formatState.orderedList
                       ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
                       : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
                   }`}
@@ -1418,10 +1533,10 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                 <button
                   type="button"
                   onMouseDown={keepFocus}
-                  onClick={() => setShowLinkDialog(true)}
+                  onClick={handleOpenLinkDialog}
                   aria-label="Add link"
                   className={`${pad} rounded text-xs transition-colors ${
-                    editor.isActive('link')
+                    formatState.link
                       ? 'bg-[#221F1D] text-white dark:bg-[#EDE8E1] dark:text-[#151413]'
                       : 'text-[#6B635B] dark:text-[#A8A196] hover:bg-[#ECE4DC] dark:hover:bg-[#332F2C]'
                   }`}
@@ -1494,25 +1609,78 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                       <input
                         type="url"
                         value={linkUrl}
-                        onChange={(e) => setLinkUrl(e.target.value)}
+                        onChange={(e) => {
+                          setLinkUrl(e.target.value);
+                          if (linkError) setLinkError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSetLink();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setShowLinkDialog(false);
+                          }
+                        }}
                         placeholder="https://example.com/essay"
+                        autoFocus
                         className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
                       />
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowLinkDialog(false)}
-                          className="text-xs px-2 py-1 text-[#6B635B] dark:text-[#A8A196] hover:underline"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleSetLink}
-                          className="text-xs px-3 py-1 bg-[#9A3412] dark:bg-[#EA580C] text-white rounded-md hover:bg-[#78280E]"
-                        >
-                          Apply Link
-                        </button>
+                      {editor && editor.state.selection.empty && !formatState.link && (
+                        <input
+                          type="text"
+                          value={linkLabel}
+                          onChange={(e) => setLinkLabel(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSetLink();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setShowLinkDialog(false);
+                            }
+                          }}
+                          placeholder="Teks tautan (opsional)"
+                          className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
+                        />
+                      )}
+                      {linkError && (
+                        <p className="text-[11px] text-red-600 dark:text-red-400">{linkError}</p>
+                      )}
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          {formatState.link && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                editor.chain().focus().extendMarkRange('link').unsetLink().run();
+                                setLinkUrl('');
+                                setLinkLabel('');
+                                setLinkError(null);
+                                setShowLinkDialog(false);
+                              }}
+                              className="text-xs px-2 py-1 text-red-600 dark:text-red-400 hover:underline"
+                            >
+                              Lepas
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowLinkDialog(false)}
+                            className="text-xs px-2 py-1 text-[#6B635B] dark:text-[#A8A196] hover:underline"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSetLink}
+                            className="text-xs px-3 py-1 bg-[#9A3412] dark:bg-[#EA580C] text-white rounded-md hover:bg-[#78280E]"
+                          >
+                            Apply Link
+                          </button>
+                        </div>
                       </div>
                     </>
                   ) : (
@@ -1848,6 +2016,74 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                     onDismissError={() => setTagSuggestError(null)}
                     overlayKey={`note-tags-ai-desktop-${activeNote.id}`}
                   />
+                </div>
+
+                {/* Dipakai di Project (jika terhubung ke Project) */}
+                {usedInProjects.length > 0 && (
+                  <div className="pt-3 border-t border-[#E8E2D8] dark:border-[#2F2B28] space-y-2">
+                    <label className="block text-[11px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                      Dipakai di Project ({usedInProjects.length})
+                    </label>
+                    <div className="space-y-1.5">
+                      {usedInProjects.map((proj) => (
+                        <button
+                          key={proj.id}
+                          type="button"
+                          onClick={() => openProject(proj.id)}
+                          className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] hover:border-[#9A3412]/50 dark:hover:border-[#EA580C]/50 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer group"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <FolderKanban size={13} className="text-[#9A3412] dark:text-[#EA580C] shrink-0" />
+                            <div className="min-w-0">
+                              <p className="font-serif text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate">
+                                {proj.title || 'Untitled Project'}
+                              </p>
+                              <p className="text-[10px] font-mono uppercase text-[#9C9388] dark:text-[#736C62]">
+                                {proj.status}
+                              </p>
+                            </div>
+                          </div>
+                          <ArrowUpRight
+                            size={13}
+                            className="text-[#9C9388] group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] shrink-0 transition-colors"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Statistik Tulisan */}
+                <div className="pt-3 border-t border-[#E8E2D8] dark:border-[#2F2B28]">
+                  <label className="block text-[11px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62] mb-2">
+                    Statistik Tulisan
+                  </label>
+                  <div className="grid grid-cols-3 divide-x divide-[#E8E2D8] dark:divide-[#2F2B28] rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] py-2.5">
+                    <div className="px-2 text-center">
+                      <p className="font-mono text-sm font-semibold text-[#221F1D] dark:text-[#EDE8E1] tabular-nums">
+                        {noteStats.words.toLocaleString('id-ID')}
+                      </p>
+                      <p className="text-[10px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                        Kata
+                      </p>
+                    </div>
+                    <div className="px-2 text-center">
+                      <p className="font-mono text-sm font-semibold text-[#221F1D] dark:text-[#EDE8E1] tabular-nums">
+                        {noteStats.chars.toLocaleString('id-ID')}
+                      </p>
+                      <p className="text-[10px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                        Karakter
+                      </p>
+                    </div>
+                    <div className="px-2 text-center">
+                      <p className="font-mono text-sm font-semibold text-[#221F1D] dark:text-[#EDE8E1] tabular-nums">
+                        {noteStats.readingMinutes > 0 ? `~${noteStats.readingMinutes} mnt` : '—'}
+                      </p>
+                      <p className="text-[10px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                        Baca
+                      </p>
+                    </div>
+                  </div>
                 </div>
 
                 {/* 4. Semantic Embedding (bge-m3) */}
@@ -2348,6 +2584,74 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                     />
                   </div>
 
+                  {/* Dipakai di Project (jika terhubung ke Project) */}
+                  {usedInProjects.length > 0 && (
+                    <div className="pt-2 border-t border-[#E8E2D8] dark:border-[#2F2B28] space-y-2">
+                      <label className="block text-[11px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                        Dipakai di Project ({usedInProjects.length})
+                      </label>
+                      <div className="space-y-1.5">
+                        {usedInProjects.map((proj) => (
+                          <button
+                            key={proj.id}
+                            type="button"
+                            onClick={() => {
+                              setShowMobileInspector(false);
+                              openProject(proj.id);
+                            }}
+                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] text-left flex items-center justify-between gap-2 transition-colors"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <FolderKanban size={13} className="text-[#9A3412] dark:text-[#EA580C] shrink-0" />
+                              <div className="min-w-0">
+                                <p className="font-serif text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate">
+                                  {proj.title || 'Untitled Project'}
+                                </p>
+                                <p className="text-[10px] font-mono uppercase text-[#9C9388] dark:text-[#736C62]">
+                                  {proj.status}
+                                </p>
+                              </div>
+                            </div>
+                            <ArrowUpRight size={13} className="text-[#9C9388] shrink-0" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Statistik Tulisan */}
+                  <div className="pt-2 border-t border-[#E8E2D8] dark:border-[#2F2B28]">
+                    <label className="block text-[11px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62] mb-2">
+                      Statistik Tulisan
+                    </label>
+                    <div className="grid grid-cols-3 divide-x divide-[#E8E2D8] dark:divide-[#2F2B28] rounded-xl bg-white dark:bg-[#221F1E] border border-[#E8E2D8] dark:border-[#2F2B28] py-2.5">
+                      <div className="px-2 text-center">
+                        <p className="font-mono text-sm font-semibold text-[#221F1D] dark:text-[#EDE8E1] tabular-nums">
+                          {noteStats.words.toLocaleString('id-ID')}
+                        </p>
+                        <p className="text-[10px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                          Kata
+                        </p>
+                      </div>
+                      <div className="px-2 text-center">
+                        <p className="font-mono text-sm font-semibold text-[#221F1D] dark:text-[#EDE8E1] tabular-nums">
+                          {noteStats.chars.toLocaleString('id-ID')}
+                        </p>
+                        <p className="text-[10px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                          Karakter
+                        </p>
+                      </div>
+                      <div className="px-2 text-center">
+                        <p className="font-mono text-sm font-semibold text-[#221F1D] dark:text-[#EDE8E1] tabular-nums">
+                          {noteStats.readingMinutes > 0 ? `~${noteStats.readingMinutes} mnt` : '—'}
+                        </p>
+                        <p className="text-[10px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                          Baca
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
                   {/* 4. Semantic Embedding (bge-m3) */}
                   <div className="pt-2 border-t border-[#E8E2D8] dark:border-[#2F2B28] space-y-2.5">
                     <div className="flex items-center justify-between">
@@ -2722,38 +3026,70 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
         />
       )}
 
-      {/* Active Wikilink Quick Action Popover */}
+      {/* Active Link Quick Action Popover (Wikilink & Web URL) */}
       {activeWikilinkPopover && !showAiSheet && (
         <div
-          style={{
-            left:
-              typeof window !== 'undefined'
-                ? Math.max(12, Math.min(activeWikilinkPopover.coords.left, window.innerWidth - 280))
-                : activeWikilinkPopover.coords.left,
-            top:
-              typeof window !== 'undefined' && activeWikilinkPopover.coords.bottom > window.innerHeight - 90
-                ? Math.max(58, activeWikilinkPopover.coords.top - 44)
-                : activeWikilinkPopover.coords.bottom + 6,
-          }}
+          style={computeFloatingPopoverStyle(activeWikilinkPopover.coords)}
           onMouseDown={(e) => e.preventDefault()}
-          className="fixed z-40 max-w-[min(20rem,calc(100vw-1.5rem))] px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] shadow-xl flex items-center gap-2 animate-in fade-in duration-100"
+          className="fixed z-40 max-w-[min(21rem,calc(100vw-1.5rem))] px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] shadow-xl flex items-center gap-2 animate-in fade-in duration-100"
         >
-          {activeWikilinkPopover.kind === 'fragment' ? (
+          {activeWikilinkPopover.kind === 'web' ? (
+            <Globe size={13} className="text-[#9A3412] dark:text-[#EA580C] shrink-0" />
+          ) : activeWikilinkPopover.kind === 'fragment' ? (
             <Feather size={13} className="text-[#9A3412] dark:text-[#EA580C] shrink-0" />
           ) : (
             <BookOpen size={13} className="text-[#6B635B] dark:text-[#A8A196] shrink-0" />
           )}
-          <span className="font-serif text-xs text-[#221F1D] dark:text-[#EDE8E1] truncate max-w-[140px]">
+          <span
+            className={`${
+              activeWikilinkPopover.kind === 'web' ? 'font-mono text-[11px]' : 'font-serif text-xs'
+            } text-[#221F1D] dark:text-[#EDE8E1] truncate max-w-[145px]`}
+          >
             {activeWikilinkPopover.title}
           </span>
-          <button
-            type="button"
-            onClick={() => handleOpenWikilinkTarget(activeWikilinkPopover.kind, activeWikilinkPopover.id)}
-            className="px-2 py-1 rounded-lg bg-[#9A3412] dark:bg-[#EA580C] text-white text-[11px] font-medium hover:bg-[#78280E] dark:hover:bg-[#C2410C] transition-colors flex items-center gap-1 shrink-0"
-          >
-            <span>Buka</span>
-            <ArrowUpRight size={11} />
-          </button>
+          {activeWikilinkPopover.kind === 'web' && activeWikilinkPopover.href ? (
+            <>
+              <a
+                href={activeWikilinkPopover.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setActiveWikilinkPopover(null)}
+                className="px-2 py-1 rounded-lg bg-[#9A3412] dark:bg-[#EA580C] text-white text-[11px] font-medium hover:bg-[#78280E] dark:hover:bg-[#C2410C] transition-colors flex items-center gap-1 shrink-0"
+              >
+                <span>Buka</span>
+                <ArrowUpRight size={11} />
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  setLinkDialogMode('url');
+                  setLinkUrl(activeWikilinkPopover.href || '');
+                  setLinkLabel('');
+                  setLinkError(null);
+                  setActiveWikilinkPopover(null);
+                  setShowLinkDialog(true);
+                }}
+                className="p-1 rounded-lg text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#F5EFEB] dark:hover:bg-[#272422] transition-colors shrink-0"
+                title="Ubah URL"
+                aria-label="Ubah URL"
+              >
+                <Pencil size={12} />
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                if (activeWikilinkPopover.kind === 'note' || activeWikilinkPopover.kind === 'fragment') {
+                  handleOpenWikilinkTarget(activeWikilinkPopover.kind, activeWikilinkPopover.id);
+                }
+              }}
+              className="px-2 py-1 rounded-lg bg-[#9A3412] dark:bg-[#EA580C] text-white text-[11px] font-medium hover:bg-[#78280E] dark:hover:bg-[#C2410C] transition-colors flex items-center gap-1 shrink-0"
+            >
+              <span>Buka</span>
+              <ArrowUpRight size={11} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -2761,7 +3097,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
               setActiveWikilinkPopover(null);
             }}
             className="p-1 rounded-lg text-[#9C9388] hover:text-red-600 hover:bg-[#F5EFEB] dark:hover:bg-[#272422] transition-colors shrink-0"
-            title="Lepas tautan wikilink"
+            title="Lepas tautan"
             aria-label="Lepas tautan"
           >
             <X size={13} />
