@@ -310,6 +310,15 @@ interface NoesisContextType {
   setSemanticSensitivity: (sensitivity: 'broad' | 'standard' | 'strict') => void;
   semanticThreshold: number;
   performSemanticNoteSearch: (query: string) => Promise<{ id: string; similarity: number }[] | null>;
+  performSemanticFragmentSearch: (
+    query: string
+  ) => Promise<{ id: string; similarity: number }[] | null>;
+  performSemanticGlobalSearch: (
+    query: string
+  ) => Promise<{
+    notes: { id: string; similarity: number }[];
+    fragments: { id: string; similarity: number }[];
+  } | null>;
 
   // Discover & Synthesis Foundation
   dismissedConnections: string[];
@@ -4002,6 +4011,46 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
   };
 
+  const performSemanticFragmentSearch = async (
+    query: string
+  ): Promise<{ id: string; similarity: number }[] | null> => {
+    if (!query.trim() || !isSupabaseConfigured()) return null;
+    try {
+      const vector = await generateBgeM3Embedding(query);
+      if (!vector) return null;
+      const results = await searchFragmentsSemantic(vector, semanticThreshold, 25);
+      if (!results) return null;
+      return results.map((r) => ({ id: r.item.id, similarity: r.similarity }));
+    } catch (err) {
+      console.warn('performSemanticFragmentSearch error:', err);
+      return null;
+    }
+  };
+
+  const performSemanticGlobalSearch = async (
+    query: string
+  ): Promise<{
+    notes: { id: string; similarity: number }[];
+    fragments: { id: string; similarity: number }[];
+  } | null> => {
+    if (!query.trim() || !isSupabaseConfigured()) return null;
+    try {
+      const vector = await generateBgeM3Embedding(query);
+      if (!vector) return null;
+      const [noteResults, fragmentResults] = await Promise.all([
+        searchNotesSemantic(vector, semanticThreshold, 15),
+        searchFragmentsSemantic(vector, semanticThreshold, 15),
+      ]);
+      return {
+        notes: (noteResults || []).map((r) => ({ id: r.item.id, similarity: r.similarity })),
+        fragments: (fragmentResults || []).map((r) => ({ id: r.item.id, similarity: r.similarity })),
+      };
+    } catch (err) {
+      console.warn('performSemanticGlobalSearch error:', err);
+      return null;
+    }
+  };
+
   // Discover & Synthesis Foundation State (Offline-first + Supabase Sync)
   const [dismissedConnections, setDismissedConnections] = useState<string[]>(() => {
     try {
@@ -4973,6 +5022,8 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         setSemanticSensitivity,
         semanticThreshold,
         performSemanticNoteSearch,
+        performSemanticFragmentSearch,
+        performSemanticGlobalSearch,
         dismissedConnections,
         approvedConnections,
         connectionAnalyses,

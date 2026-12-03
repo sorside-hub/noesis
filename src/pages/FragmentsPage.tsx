@@ -13,6 +13,7 @@ import {
   ArrowUpDown,
   ChevronDown,
   Check,
+  Sparkles,
 } from 'lucide-react';
 import { DeleteConfirmModal } from '../components/DeleteConfirmModal';
 import { useBackOverlay } from '../hooks/useBackOverlay';
@@ -27,6 +28,10 @@ export const FragmentsPage: React.FC = () => {
     openFragmentDrawer,
     fragmentsViewPrefs,
     setFragmentsViewPrefs,
+    isSemanticSearch,
+    setIsSemanticSearch,
+    semanticThreshold,
+    performSemanticFragmentSearch,
   } = useNoesis();
 
   const {
@@ -90,6 +95,44 @@ export const FragmentsPage: React.FC = () => {
     };
   }, [isMobileSearchOpen, search]);
 
+  // Hybrid AI semantic search matches: map of fragment id -> similarity score
+  const [semanticMatches, setSemanticMatches] = useState<Map<string, number>>(new Map());
+  const [isSearchingSemantic, setIsSearchingSemantic] = useState(false);
+
+  useEffect(() => {
+    if (!isSemanticSearch || !search.trim()) {
+      setSemanticMatches(new Map());
+      setIsSearchingSemantic(false);
+      return;
+    }
+
+    let isMounted = true;
+    setIsSearchingSemantic(true);
+    const timer = setTimeout(async () => {
+      try {
+        const results = await performSemanticFragmentSearch(search);
+        if (isMounted) {
+          if (results && results.length > 0) {
+            const map = new Map<string, number>();
+            results.forEach((r) => map.set(r.id, r.similarity));
+            setSemanticMatches(map);
+          } else {
+            setSemanticMatches(new Map());
+          }
+        }
+      } catch (err) {
+        console.warn('Semantic search error in FragmentsPage:', err);
+      } finally {
+        if (isMounted) setIsSearchingSemantic(false);
+      }
+    }, 350);
+
+    return () => {
+      isMounted = false;
+      clearTimeout(timer);
+    };
+  }, [search, isSemanticSearch, semanticThreshold]);
+
   const categories = [
     { id: 'all', label: 'All' },
     { id: 'thought', label: 'Thoughts' },
@@ -98,35 +141,47 @@ export const FragmentsPage: React.FC = () => {
   ];
 
   const filteredFragments = useMemo(() => {
-    let result = fragments.filter((f) => {
+    const isSemanticActive = isSemanticSearch && search.trim().length > 0;
+    const q = search.trim().toLowerCase();
+
+    const result = fragments.filter((f) => {
       if (showFavoritesOnly && !f.starred) return false;
       if (selectedType !== 'all' && f.type !== selectedType) return false;
-      if (search.trim()) {
-        const q = search.toLowerCase();
+      if (q) {
         const matchTitle = f.title.toLowerCase().includes(q);
         const matchContent = f.content.toLowerCase().includes(q);
         const matchTags = f.tags.some((t) => t.toLowerCase().includes(q));
         const matchSource = f.source?.toLowerCase().includes(q);
-        return matchTitle || matchContent || matchTags || matchSource;
+        const isKeywordMatch = Boolean(matchTitle || matchContent || matchTags || matchSource);
+        if (isSemanticActive) {
+          return semanticMatches.has(f.id) || isKeywordMatch;
+        }
+        return isKeywordMatch;
       }
       return true;
     });
 
+    const parseCustomDate = (dateStr: string) => {
+      if (!dateStr) return 0;
+      const parts = dateStr.split('/');
+      if (parts.length === 3) {
+        const [day, month, year] = parts.map(Number);
+        return new Date(year, month - 1, day).getTime();
+      }
+      const parsed = new Date(dateStr).getTime();
+      return isNaN(parsed) ? 0 : parsed;
+    };
+
     result.sort((a, b) => {
+      if (isSemanticActive) {
+        const simA = semanticMatches.get(a.id) ?? -1;
+        const simB = semanticMatches.get(b.id) ?? -1;
+        if (simA !== simB) return simB - simA;
+      }
+
       if (sortBy === 'alpha') {
         return a.title.localeCompare(b.title);
       }
-      // Parse DD/MM/YYYY or standard date strings
-      const parseCustomDate = (dateStr: string) => {
-        if (!dateStr) return 0;
-        const parts = dateStr.split('/');
-        if (parts.length === 3) {
-          const [day, month, year] = parts.map(Number);
-          return new Date(year, month - 1, day).getTime();
-        }
-        const parsed = new Date(dateStr).getTime();
-        return isNaN(parsed) ? 0 : parsed;
-      };
 
       const dateA = parseCustomDate(a.date);
       const dateB = parseCustomDate(b.date);
@@ -134,7 +189,7 @@ export const FragmentsPage: React.FC = () => {
     });
 
     return result;
-  }, [fragments, showFavoritesOnly, selectedType, search, sortBy]);
+  }, [fragments, showFavoritesOnly, selectedType, search, sortBy, isSemanticSearch, semanticMatches]);
 
   // Format date helper: "09/11/2026" (DD/MM/YYYY)
   const formatDate = (dateStr?: string) => {
@@ -197,23 +252,48 @@ export const FragmentsPage: React.FC = () => {
           {/* Desktop Search & Filter Bar (md and up) */}
           <div className="hidden md:block space-y-4">
             {/* Desktop Search Box */}
-            <div className="relative">
-              <Search size={16} className="absolute left-4 top-3.5 text-[#9C9388]" />
+            <div className="relative flex items-center">
+              <Search size={16} className="absolute left-4 text-[#9C9388] pointer-events-none" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search thoughts, references, and ideas..."
-                className="w-full text-sm pl-11 pr-10 py-3 rounded-2xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] text-[#221F1D] dark:text-[#EDE8E1] placeholder:text-[#9C9388] focus:outline-none focus:border-[#9A3412] transition-colors"
+                placeholder={
+                  isSemanticSearch
+                    ? 'Cari makna & kata kunci fragment dengan AI Semantic...'
+                    : 'Search thoughts, references, and ideas...'
+                }
+                className="w-full text-sm pl-11 pr-36 py-3 rounded-2xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] text-[#221F1D] dark:text-[#EDE8E1] placeholder:text-[#9C9388] focus:outline-none focus:border-[#9A3412] dark:focus:border-[#EA580C] transition-colors"
               />
-              {search && (
+              <div className="absolute right-3 flex items-center gap-1.5">
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    className="p-1 text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] transition-colors"
+                    title="Clear search"
+                  >
+                    <X size={15} />
+                  </button>
+                )}
                 <button
-                  onClick={() => setSearch('')}
-                  className="absolute right-3.5 top-3.5 text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1]"
+                  type="button"
+                  onClick={() => setIsSemanticSearch(!isSemanticSearch)}
+                  title={
+                    isSemanticSearch
+                      ? 'AI Semantic Search Aktif (Hybrid: makna vektor + kata kunci)'
+                      : 'Aktifkan AI Semantic Search'
+                  }
+                  className={`px-2.5 py-1.5 rounded-xl text-xs font-mono flex items-center gap-1.5 transition-all select-none cursor-pointer ${
+                    isSemanticSearch
+                      ? 'bg-[#9A3412] dark:bg-[#EA580C] text-white shadow-xs font-medium'
+                      : 'bg-[#E8E2D8]/70 dark:bg-[#2A2624] text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1]'
+                  }`}
                 >
-                  <X size={16} />
+                  <Sparkles size={13} className={isSearchingSemantic ? 'animate-spin' : ''} />
+                  <span>AI Semantic</span>
                 </button>
-              )}
+              </div>
             </div>
 
             {/* Desktop Ribbon */}
@@ -324,26 +404,45 @@ export const FragmentsPage: React.FC = () => {
             {/* Row 2: Full-Width Search Input (when open) OR [Search Trigger] + [Grid|List] + [Fixed Filter/Sort] */}
             {isMobileSearchOpen || search ? (
               <div ref={mobileSearchRef} className="relative flex items-center">
-                <Search size={15} className="absolute left-3.5 text-[#9C9388] pointer-events-none" />
+                <Search size={15} className="absolute left-3 text-[#9C9388] pointer-events-none" />
                 <input
                   ref={mobileSearchInputRef}
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search fragments..."
-                  className="w-full h-[36px] text-xs pl-9 pr-10 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#9A3412] dark:border-[#EA580C] text-[#221F1D] dark:text-[#EDE8E1] placeholder:text-[#9C9388] focus:outline-none"
+                  placeholder={isSemanticSearch ? 'Cari makna & kata kunci...' : 'Search fragments...'}
+                  className="w-full h-[36px] text-xs pl-8 pr-20 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#9A3412] dark:border-[#EA580C] text-[#221F1D] dark:text-[#EDE8E1] placeholder:text-[#9C9388] focus:outline-none"
                 />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearch('');
-                    setIsMobileSearchOpen(false);
-                  }}
-                  title="Close search"
-                  className="absolute right-3 p-1 text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] transition-colors"
-                >
-                  <X size={15} />
-                </button>
+                <div className="absolute right-2 flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setIsSemanticSearch(!isSemanticSearch)}
+                    title={
+                      isSemanticSearch
+                        ? 'AI Semantic Search Aktif (Hybrid)'
+                        : 'Aktifkan AI Semantic Search'
+                    }
+                    className={`px-2 py-1 rounded-lg text-[10px] font-mono flex items-center gap-1 transition-all ${
+                      isSemanticSearch
+                        ? 'bg-[#9A3412] dark:bg-[#EA580C] text-white font-medium'
+                        : 'bg-[#E8E2D8]/70 dark:bg-[#2A2624] text-[#6B635B] dark:text-[#A8A196]'
+                    }`}
+                  >
+                    <Sparkles size={10} className={isSearchingSemantic ? 'animate-spin' : ''} />
+                    <span>AI</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setIsMobileSearchOpen(false);
+                    }}
+                    title="Close search"
+                    className="p-1 text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] transition-colors"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2">
@@ -351,11 +450,19 @@ export const FragmentsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsMobileSearchOpen(true)}
-                  className="flex-1 min-w-0 h-[36px] px-3 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] text-[#6B635B] dark:text-[#A8A196] hover:text-[#9A3412] dark:hover:text-[#EA580C] text-xs font-medium flex items-center justify-start gap-2 transition-colors"
+                  className="flex-1 min-w-0 h-[36px] px-3 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] text-[#6B635B] dark:text-[#A8A196] hover:text-[#9A3412] dark:hover:text-[#EA580C] text-xs font-medium flex items-center justify-between gap-2 transition-colors"
                   title="Search fragments"
                 >
-                  <Search size={13} className="shrink-0 text-[#9C9388]" />
-                  <span className="truncate">Search</span>
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Search size={13} className="shrink-0 text-[#9C9388]" />
+                    <span className="truncate">Search</span>
+                  </span>
+                  {isSemanticSearch && (
+                    <span className="shrink-0 inline-flex items-center gap-0.5 text-[10px] font-mono text-[#9A3412] dark:text-[#EA580C]">
+                      <Sparkles size={10} />
+                      <span>AI</span>
+                    </span>
+                  )}
                 </button>
 
                 {/* Grid/List Switcher + Fixed-Width Filter/Sort Dropdown */}
@@ -560,12 +667,20 @@ export const FragmentsPage: React.FC = () => {
                 className="p-2.5 sm:p-4 md:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] hover:border-[#D6CEBE] dark:hover:border-[#443E3A] flex flex-col justify-between transition-all shadow-xs group cursor-pointer"
               >
                 <div>
-                  {/* Card Header (Category & Date unboxed) */}
+                  {/* Card Header (Category, Semantic Similarity Badge & Date unboxed) */}
                   <div className="flex items-center justify-between text-[10px] sm:text-xs font-mono text-[#9C9388] dark:text-[#736C62] mb-1.5 sm:mb-2.5 gap-1">
-                    <span className="uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] font-semibold text-[10px] sm:text-[11px] shrink-0">
-                      {fragment.type}
-                    </span>
-                    <span className="truncate">{formatDate(fragment.date)}</span>
+                    <div className="flex items-center gap-1.5 min-w-0 truncate">
+                      <span className="uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] font-semibold text-[10px] sm:text-[11px] shrink-0">
+                        {fragment.type}
+                      </span>
+                      {isSemanticSearch && search.trim() && semanticMatches.has(fragment.id) && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-mono font-medium bg-[#9A3412]/10 dark:bg-[#EA580C]/20 text-[#9A3412] dark:text-[#EA580C] border border-[#9A3412]/20 shrink-0">
+                          <Sparkles size={9} />
+                          {Math.round((semanticMatches.get(fragment.id) || 0) * 100)}%
+                        </span>
+                      )}
+                    </div>
+                    <span className="truncate shrink-0">{formatDate(fragment.date)}</span>
                   </div>
 
                   {/* Title */}
@@ -630,19 +745,27 @@ export const FragmentsPage: React.FC = () => {
                 onClick={() => openFragmentDrawer(fragment.id)}
                 className="p-3 sm:p-4 rounded-xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] hover:border-[#D6CEBE] dark:hover:border-[#443E3A] cursor-pointer group transition-all shadow-xs"
               >
-                {/* Top Row: Category Type on left, Date + Actions on top-right */}
+                {/* Top Row: Category Type & Semantic Match on left, Date + Actions on top-right */}
                 <div className="flex items-center justify-between gap-3 mb-1.5">
-                  <span
-                    className={`uppercase tracking-wider font-semibold text-[10px] sm:text-[11px] font-mono ${
-                      fragment.type === 'reference'
-                        ? 'text-[#1E3A8A] dark:text-[#60A5FA]'
-                        : fragment.type === 'idea'
-                        ? 'text-[#B45309] dark:text-[#F59E0B]'
-                        : 'text-[#9A3412] dark:text-[#EA580C]'
-                    }`}
-                  >
-                    {fragment.type || 'thought'}
-                  </span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`uppercase tracking-wider font-semibold text-[10px] sm:text-[11px] font-mono shrink-0 ${
+                        fragment.type === 'reference'
+                          ? 'text-[#1E3A8A] dark:text-[#60A5FA]'
+                          : fragment.type === 'idea'
+                          ? 'text-[#B45309] dark:text-[#F59E0B]'
+                          : 'text-[#9A3412] dark:text-[#EA580C]'
+                      }`}
+                    >
+                      {fragment.type || 'thought'}
+                    </span>
+                    {isSemanticSearch && search.trim() && semanticMatches.has(fragment.id) && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-medium bg-[#9A3412]/10 dark:bg-[#EA580C]/20 text-[#9A3412] dark:text-[#EA580C] border border-[#9A3412]/20 shrink-0">
+                        <Sparkles size={10} />
+                        {Math.round((semanticMatches.get(fragment.id) || 0) * 100)}% match
+                      </span>
+                    )}
+                  </div>
 
                   <div
                     className="flex items-center gap-1.5 text-xs font-mono text-[#9C9388] dark:text-[#736C62] shrink-0"

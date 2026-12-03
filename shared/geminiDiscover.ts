@@ -14,6 +14,7 @@ import {
   getProvidersConfiguredMap,
   resolveServerRoutingDefaults,
   callAiWithDelayedRetry,
+  normalizeEditorHtml,
 } from './aiEngines.ts';
 
 export const PRIMARY_MODEL = DEFAULT_GEMINI_PRIMARY_MODEL;
@@ -122,7 +123,7 @@ ATURAN KETAT PEMBARUAN (1 + N -> 1):
 2. Integrasikan wawasan, argumen, kutipan, atau nuansa dari "MATERI BARU" ke dalam sub-bab yang paling relevan, atau buat sub-bab baru (<h2>/<h3>) bila materi baru membawa dimensi/ranah berbeda yang belum terakomodasi.
 3. JANGAN sekadar menempelkan materi baru di paragraf paling bawah sebagai lampiran terpisah. Leleburkan menjadi satu alur yang kohesif dan perbarui bagian "Sintesis Sejauh Ini & Pertanyaan Terbuka" di akhir bila diperlukan.
 4. Gunakan HANYA pengetahuan dari Dokumen Sintesis Saat Ini dan Materi Baru di bawah ini. Jangan mengarang fakta eksternal.
-5. Gunakan bahasa yang sama dengan dokumen (umumnya Bahasa Indonesia yang jernih dan editorial).
+5. Gunakan bahasa yang sama dengan mayoritas teks sumber / dokumen pengguna (Bahasa Indonesia jika sumber berbahasa Indonesia, Bahasa Inggris jika sumber berbahasa Inggris, dst.) secara jernih dan editorial.
 6. Format "htmlContent" HARUS berupa HTML bersih (<h2>, <h3>, <p>, <ul>, <li>, <blockquote>, <strong>, <em>) tanpa tag <html>/<body>, tanpa <h1>, dan TANPA daftar "Sumber Pengetahuan" di akhir (daftar sumber akan digabungkan otomatis oleh sistem).
 7. Pada field "synthesisNotes", jelaskan ringkas pembaruan yang berhasil diintegrasikan SEKALIGUS catat secara jujur bila ada materi baru yang sebenarnya berbeda ranah/konteks atau masih bersifat dugaan tematik.
 
@@ -140,7 +141,7 @@ ${topic ? `Topik / Pertanyaan Fokus: "${topic}"\n` : ''}Gaya Penulisan: ${styleI
 ATURAN KETAT:
 1. Gunakan HANYA pengetahuan, ide, kutipan, dan argumen yang ada pada sumber catatan pengguna di bawah ini. Jangan mengarang fakta eksternal yang tidak ada di catatan.
 2. Temukan titik temu, ketegangan, maupun perbedaan konteks antar catatan secara proporsional. Jika ada catatan yang hanya bersinggungan tipis atau berbeda level bahasan, tempatkan sebagai sudut pandang terpisah/pelengkap tanpa memaksanya jadi satu tesis mutlak.
-3. Gunakan bahasa yang sama dengan mayoritas isi catatan pengguna (umumnya Bahasa Indonesia yang jernih dan editorial).
+3. Gunakan bahasa yang sama dengan mayoritas isi catatan pengguna (Bahasa Indonesia jika mayoritas catatan berbahasa Indonesia, Bahasa Inggris jika mayoritas berbahasa Inggris) secara jernih dan editorial.
 4. Format "htmlContent" HARUS menggunakan tag HTML bersih (<h2>, <h3>, <p>, <ul>, <li>, <blockquote>, <strong>, <em>) tanpa tag <html>/<body> dan tanpa judul <h1> di awal (karena judul sudah terpisah di field "title").
 5. Pada field "synthesisNotes", selain menyebut benang merah utamanya, wajib jujur mencatat batas keterkaitan antar sumber (misalnya jika hubungan antar catatan masih bersifat paralel tematik / eksploratif dan belum saling membuktikan secara kausal).
 
@@ -152,17 +153,18 @@ ${formattedSources}`;
   const { data: rawResult, providerUsed, modelUsed, fallbackUsed, aiTrace } =
     await callAiWithDelayedRetry(envOrKey, aiRouting, {
       systemInstruction:
-        'Kamu adalah editor pengetahuan yang teliti dan jujur secara epistemik di aplikasi Noesis. Kamu ahli merangkai catatan yang tercecer menjadi dokumen sintesis yang jernih dan kohesif, namun selalu disiplin menjaga batas klaim agar tidak melakukan over-generalization atau menarik kesimpulan melampaui isi catatan penulisnya.',
+        'Kamu adalah editor pengetahuan yang teliti dan jujur secara epistemik di aplikasi Noesis. Kamu ahli merangkai catatan yang tercecer menjadi dokumen sintesis yang jernih dan kohesif, namun selalu disiplin menjaga batas klaim agar tidak melakukan over-generalization atau menarik kesimpulan melampaui isi catatan penulisnya. Selalu ikuti bahasa utama sumber catatan pengguna.',
       prompt,
       responseFormat: 'json',
       thinkingLevel: 'MEDIUM',
+      temperature: 0.5,
       geminiSchema: {
         type: Type.OBJECT,
         properties: {
           title: {
             type: Type.STRING,
             description:
-              'Judul dokumen sintesis yang editorial, jelas, dan proporsional terhadap isi sumber (tidak melebih-lebihkan menjadi klaim universal).',
+              'Judul dokumen sintesis yang editorial, jelas, ringkas, dan proporsional terhadap isi sumber (tidak melebih-lebihkan menjadi klaim universal).',
           },
           summary: {
             type: Type.STRING,
@@ -195,10 +197,12 @@ ${formattedSources}`;
 }`,
     });
 
+  const normalizedHtml = normalizeEditorHtml(String(rawResult?.htmlContent || ''));
+
   const result = {
     title: String(rawResult?.title || 'Dokumen Sintesis').trim(),
     summary: String(rawResult?.summary || '').trim(),
-    htmlContent: String(rawResult?.htmlContent || '').trim(),
+    htmlContent: normalizedHtml,
     suggestedTags: Array.isArray(rawResult?.suggestedTags)
       ? rawResult.suggestedTags.map((t: any) => String(t || '').trim()).filter(Boolean).slice(0, 6)
       : [],
@@ -245,15 +249,17 @@ Tugas & Aturan Kejujuran Epistemik:
 2. JANGAN memaksakan kecocokan atau hubungan sebab-akibat jika keduanya sebenarnya membahas ranah berbeda (misal kasus spesifik vs konsep kognitif umum). Jika hubungannya tipis, pilih 'loose' dan nyatakan batasannya dengan terus terang.
 3. Jelaskan irisan/kesamaan nyatanya secara spesifik tanpa memakai klaim mutlak ("selalu", "semua manusia", "membuktikan").
 4. Jelaskan hubungan yang terbentuk beserta batasan konteksnya bila ada.
-5. Untuk potensi penggabungan, tuliskan sebagai 1 pertanyaan eksplorasi atau sudut pandang perbandingan yang proporsional (bukan tesis universal yang mengada-ada).`;
+5. Untuk potensi penggabungan, tuliskan sebagai 1 pertanyaan eksplorasi atau sudut pandang perbandingan yang proporsional (bukan tesis universal yang mengada-ada).
+6. BAHASA OUTPUT: Tulis "similaritySummary", "connectionInsight", dan "synthesisPotential" mengikuti bahasa utama isi Item A & Item B (Bahasa Indonesia jika catatan berbahasa Indonesia, Bahasa Inggris jika catatan berbahasa Inggris). Field "relationshipType" tetap menggunakan salah satu dari 5 nilai enum di atas.`;
 
   const { data: rawResult, providerUsed, modelUsed, fallbackUsed, aiTrace } =
     await callAiWithDelayedRetry(envOrKey, aiRouting, {
       systemInstruction:
-        'Kamu adalah analis hubungan ide yang kritis dan jujur di Noesis. Jika dua catatan memang nyambung erat, jelaskan dengan jernih; jika hanya bersinggungan tipis atau berbeda konteks, katakan apa adanya tanpa melebih-lebihkan klaim.',
+        'Kamu adalah analis hubungan ide yang kritis dan jujur di Noesis. Jika dua catatan memang nyambung erat, jelaskan dengan jernih; jika hanya bersinggungan tipis atau berbeda konteks, katakan apa adanya tanpa melebih-lebihkan klaim. Selalu ikuti bahasa utama catatan yang dianalisis.',
       prompt,
       responseFormat: 'json',
       thinkingLevel: 'LOW',
+      temperature: 0.25,
       geminiSchema: {
         type: Type.OBJECT,
         properties: {
@@ -337,15 +343,17 @@ ${itemsList}
 Tugas & Aturan Kejujuran:
 1. Berikan nama tema tentatif (2-5 kata) yang proporsional dengan cakupan catatan—JANGAN memberi judul teori besar atau klaim universal (mis. hindari klaim tentang "semua manusia" atau "selalu").
 2. Berikan deskripsi benang merahnya (1-2 kalimat jujur). Jika ada satu atau beberapa catatan yang sebenarnya agak melenceng/berbeda ranah dari mayoritas kelompok, SEBUTKAN secara eksplisit agar pengguna bisa mempertimbangkan untuk tidak menyertakannya ke Synthesis.
-3. Berikan 2-3 sudut pandang nyata yang muncul di dalamnya tanpa memperluas skala klaim melebihi teks asli.`;
+3. Berikan 2-3 sudut pandang nyata yang muncul di dalamnya tanpa memperluas skala klaim melebihi teks asli.
+4. BAHASA OUTPUT: Tulis "themeTitle", "themeDescription", dan "keyAngles" mengikuti bahasa mayoritas item dalam kelompok (Bahasa Indonesia jika mayoritas item berbahasa Indonesia, Bahasa Inggris jika mayoritas berbahasa Inggris).`;
 
   const { data: rawResult, providerUsed, modelUsed, fallbackUsed, aiTrace } =
     await callAiWithDelayedRetry(envOrKey, aiRouting, {
       systemInstruction:
-        'Kamu adalah kurator arsip pengetahuan yang jujur di Noesis. Kamu tidak pernah memaksakan kesimpulan atau menyamaratakan catatan yang berbeda konteks menjadi satu klaim besar.',
+        'Kamu adalah kurator arsip pengetahuan yang jujur di Noesis. Kamu tidak pernah memaksakan kesimpulan atau menyamaratakan catatan yang berbeda konteks menjadi satu klaim besar. Selalu ikuti bahasa utama mayoritas catatan dalam kelompok.',
       prompt,
       responseFormat: 'json',
       thinkingLevel: 'LOW',
+      temperature: 0.3,
       geminiSchema: {
         type: Type.OBJECT,
         properties: {
@@ -533,8 +541,8 @@ ${excerptedContent || '(Hanya judul)'}
 
 ATURAN KETAT PEMILIHAN TAG:
 1. Berikan TEPAT 1 sampai ${targetCount} tag (jangan lebih dari ${targetCount}).
-2. PRIORITAS UTAMA: Gunakan tag dari "DAFTAR TAG YANG SUDAH ADA DI WORKSPACE" jika maknanya sesuai, agar kosakata tag pengguna tetap konsisten dan tidak terpecah menjadi sinonim kembar.
-3. BAHASA INDONESIA WAJIB UNTUK TAG BARU: Jika membuat tag baru (yang belum ada di daftar workspace), WAJIB pakai Bahasa Indonesia yang alami dan ringkas (misal: 'fokus', 'kerja-mendalam', 'psikologi', 'kebiasaan', 'filsafat', 'produktivitas'). DILARANG memakai Bahasa Inggris jika ada padanan Bahasa Indonesia yang wajar, kecuali nama tokoh, judul karya, atau istilah teknis baku yang memang tidak diterjemahkan.
+2. PRIORITAS UTAMA: Gunakan tag dari "DAFTAR TAG YANG SUDAH ADA DI WORKSPACE" jika maknanya sesuai (meskipun berbahasa Inggris/Indonesia), agar kosakata tag pengguna tetap konsisten dan tidak terpecah menjadi duplikat dwibahasa (misal jangan membuat 'kerja-mendalam' jika 'deep-work' sudah ada).
+3. BAHASA TAG BARU: Jika perlu membuat tag baru yang belum ada di daftar workspace, IKUTI bahasa utama catatan/fragment tersebut (catatan berbahasa Indonesia -> tag Bahasa Indonesia yang ringkas dan alami; catatan berbahasa Inggris -> tag Bahasa Inggris yang ringkas). Hindari mencampur dua bahasa untuk konsep yang sama.
 4. Format setiap tag: huruf kecil semua, tanpa simbol #, singkat (1-2 kata; gabung dengan tanda hubung '-' jika 2 kata).
 5. DILARANG mengulang tag yang ada di "Tag yang SUDAH terpasang".
 6. Hindari tag yang terlalu umum/hampa seperti 'catatan', 'note', 'tulisan', 'umum', atau 'refleksi-diri' kecuali memang spesifik relevan dengan gaya arsip pengguna.`;
@@ -542,22 +550,23 @@ ATURAN KETAT PEMILIHAN TAG:
   const { data: result, providerUsed, modelUsed, fallbackUsed, aiTrace } =
     await callAiWithDelayedRetry(envOrKey, aiRouting, {
       systemInstruction:
-        'Kamu adalah pustakawan pengetahuan berbahasa Indonesia di Noesis yang teliti membuat taksonomi tag Bahasa Indonesia yang rapi, konsisten, dan tidak berlebihan.',
+        'Kamu adalah pustakawan pengetahuan di Noesis yang teliti membuat taksonomi tag yang rapi, konsisten dengan kosakata workspace yang sudah ada, sesuai bahasa catatan sumber, dan tidak berlebihan.',
       prompt,
       responseFormat: 'json',
       thinkingLevel: 'LOW',
+      temperature: 0.2,
       geminiSchema: {
         type: Type.OBJECT,
         properties: {
           suggestedTags: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
-            description: `Daftar 1 sampai ${targetCount} tag singkat berbahasa Indonesia dalam huruf kecil tanpa tanda pagar # (kecuali tag existing yang sudah cocok).`,
+            description: `Daftar 1 sampai ${targetCount} tag singkat huruf kecil tanpa tanda pagar # (utamakan tag workspace yang ada, selebihnya ikuti bahasa catatan).`,
           },
           reasoning: {
             type: Type.STRING,
             description:
-              'Penjelasan sangat singkat 1 kalimat kenapa tag tersebut dipilih (sebutkan jika mengambil tag yang sudah ada di workspace).',
+              'Penjelasan sangat singkat 1 kalimat kenapa tag tersebut dipilih sesuai bahasa catatan (sebutkan jika mengambil tag yang sudah ada di workspace).',
           },
         },
         required: ['suggestedTags', 'reasoning'],
@@ -720,7 +729,7 @@ TUGAS UTAMA:
 ${taskInstruction}${extraCustomNote}
 
 ATURAN FORMAT & GAYA WAJIB:
-1. Gunakan bahasa yang sama persis dengan tulisan pengguna (umumnya Bahasa Indonesia editorial yang jernih dan natural).
+1. Gunakan bahasa yang sama persis dengan tulisan pengguna (Bahasa Indonesia jika tulisannya berbahasa Indonesia, Bahasa Inggris jika berbahasa Inggris, kecuali instruksi khusus pengguna meminta terjemahan/alih bahasa).
 2. DILARANG menggunakan kalimat basa-basi pembuka/penutup ala chatbot (seperti "Tentu, berikut hasilnya:", "Semoga membantu!"). Langsung berikan isinya.
 3. DILARANG memakai klise AI yang kosong ("Di era modern ini...", "Dalam dunia yang serba cepat...").
 4. Output "resultHtml" HARUS berupa HTML bersih yang siap masuk ke editor Tiptap (<p>, <ul>, <li>, <strong>, <em>, <blockquote>, <h3>) tanpa tag <html>, <body>, atau <h1>.
@@ -728,6 +737,10 @@ ATURAN FORMAT & GAYA WAJIB:
 
   const desiredThinking =
     action === 'critique' || action === 'expand' || action === 'continue' ? 'MEDIUM' : 'LOW';
+  const desiredTemp =
+    action === 'polish' || action === 'shorten' || action === 'bullets' || action === 'summarize'
+      ? 0.35
+      : 0.55;
 
   const { data: result, providerUsed, modelUsed, fallbackUsed, aiTrace } =
     await callAiWithDelayedRetry(envOrKey, aiRouting, {
@@ -736,6 +749,7 @@ ATURAN FORMAT & GAYA WAJIB:
       prompt,
       responseFormat: 'json',
       thinkingLevel: desiredThinking,
+      temperature: desiredTemp,
       geminiSchema: {
         type: Type.OBJECT,
         properties: {
@@ -763,6 +777,10 @@ ATURAN FORMAT & GAYA WAJIB:
 }`,
     });
 
+  const normalizedResultHtml = normalizeEditorHtml(String(result?.resultHtml || ''));
+  const normalizedPlainText =
+    String(result?.plainText || '').trim() || stripHtml(normalizedResultHtml);
+
   return {
     success: true,
     providerUsed,
@@ -770,8 +788,8 @@ ATURAN FORMAT & GAYA WAJIB:
     fallbackUsed,
     aiTrace,
     result: {
-      resultHtml: String(result?.resultHtml || '').trim(),
-      plainText: String(result?.plainText || stripHtml(String(result?.resultHtml || ''))).trim(),
+      resultHtml: normalizedResultHtml,
+      plainText: normalizedPlainText,
       summaryNote: String(result?.summaryNote || '').trim(),
       isAdvisoryOnly: action === 'critique' || action === 'ideas',
     },
@@ -857,7 +875,7 @@ ${materialsBlock}
 
 ATURAN PENYUSUNAN KERANGKA:
 1. Buat 3 sampai 7 bagian/bab yang mengalir logis dari pembuka/konteks, pengembangan inti argumen atau pembahasan, hingga penutup/sintesis.
-2. Gunakan Bahasa Indonesia editorial yang jernih dan spesifik (hindari judul klise yang terlalu generik kalau konteksnya spesifik).
+2. Ikuti bahasa utama judul, tujuan, arahan pengguna, dan bahan referensi project (Bahasa Indonesia editorial yang jernih jika konteksnya berbahasa Indonesia; Bahasa Inggris yang jernih jika konteksnya berbahasa Inggris; hindari judul klise yang terlalu generik).
 3. Untuk setiap bagian:
    - "title": Judul bagian yang ringkas dan jelas (maks 8 kata).
    - "summary": 1 kalimat padat menjelaskan fokus/poin utama yang perlu ditulis di bagian ini.
@@ -867,10 +885,11 @@ ATURAN PENYUSUNAN KERANGKA:
   const { data: result, providerUsed, modelUsed, fallbackUsed, aiTrace } =
     await callAiWithDelayedRetry(envOrKey, aiRouting, {
       systemInstruction:
-        'Kamu adalah arsitek struktur tulisan di Noesis. Tugasmu merancang kerangka bab/bagian yang runtut, logis, dan terhubung erat dengan bahan catatan pengguna dalam Bahasa Indonesia.',
+        'Kamu adalah arsitek struktur tulisan di Noesis. Tugasmu merancang kerangka bab/bagian yang runtut, logis, dan terhubung erat dengan bahan catatan pengguna sesuai bahasa utama project mereka.',
       prompt,
       responseFormat: 'json',
       thinkingLevel: 'MEDIUM',
+      temperature: 0.35,
       geminiSchema: {
         type: Type.OBJECT,
         properties: {
@@ -1043,7 +1062,7 @@ PERAN & CARA BERPIKIR:
 2. Kamu BOLEH menggunakan pengetahuan umummu untuk membandingkan, memberi contoh, atau menguji klaim penulis — namun bedakan dengan tegas mana yang tertulis di catatan user dan mana pengetahuan/analisis tambahan darimu.
 3. JANGAN asal memuji atau berbasa-basi ("Tulisanmu sangat bagus dan inspiratif..."). Langsung masuk ke inti analisis secara kritis, konstruktif, dan tajam.
 4. Rujuk bagian atau kalimat spesifik dari teks bila relevan agar masukan terasa konkret, bukan saran generik.
-5. Gunakan bahasa yang sama dengan pertanyaan/catatan penulis (umumnya Bahasa Indonesia yang jernih, lugas, dan editorial).
+5. Gunakan bahasa yang sama dengan pesan terbaru atau bahasa utama catatan penulis (Bahasa Indonesia yang jernih dan lugas jika penulis memakai Bahasa Indonesia; Bahasa Inggris jika penulis memakai Bahasa Inggris).
 6. Format jawaban dengan Markdown ringan yang rapi (**tebal**, poin bernomor/bullet, atau \`>\` kutipan singkat) supaya nyaman dibaca di layar HP maupun desktop. Usahakan ringkas dan padat kecuali user meminta penjabaran panjang.
 
 ${activeContextHeader}
@@ -1063,6 +1082,7 @@ ${focusSection}${
       messages: conversationMessages,
       responseFormat: 'text',
       thinkingLevel: 'MEDIUM',
+      temperature: 0.55,
     });
 
   return {
@@ -1077,13 +1097,19 @@ ${focusSection}${
   };
 }
 
+const MAX_AUTO_TITLE_CHARS = 60;
+
 const cleanGeneratedTitle = (raw: string): string => {
   let title = String(raw || '')
     .replace(/[\r\n]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  title = title.replace(/^#+\s*/, '').replace(/^[-*•]\s*/, '').trim();
+  title = title
+    .replace(/^#+\s*/, '')
+    .replace(/^[-*•]\s*/, '')
+    .replace(/^(?:judul|title)\s*:\s*/i, '')
+    .trim();
 
   if (
     (title.startsWith('"') && title.endsWith('"')) ||
@@ -1098,8 +1124,30 @@ const cleanGeneratedTitle = (raw: string): string => {
     title = title.slice(0, -1).trim();
   }
 
-  if (title.length > 90) {
-    title = title.slice(0, 90).trim().replace(/[,;:\-–—]+$/, '').trim();
+  let wasTruncated = false;
+  if (title.length > MAX_AUTO_TITLE_CHARS) {
+    wasTruncated = true;
+    const candidate = title.slice(0, MAX_AUTO_TITLE_CHARS);
+    const lastSpace = candidate.lastIndexOf(' ');
+    title = (
+      lastSpace >= Math.floor(MAX_AUTO_TITLE_CHARS * 0.45)
+        ? candidate.slice(0, lastSpace)
+        : candidate
+    ).trim();
+  }
+
+  title = title.replace(/[,;:\-–—]+$/, '').trim();
+
+  if (wasTruncated) {
+    const trailingStopwords = new Set([
+      'dan', 'atau', 'yang', 'untuk', 'di', 'ke', 'dari', 'pada', 'dengan', 'tentang', 'dalam', 'sebagai', 'terhadap',
+      'and', 'or', 'the', 'a', 'an', 'of', 'in', 'on', 'for', 'to', 'with', 'about', 'as', 'at', 'by',
+    ]);
+    const words = title.split(/\s+/);
+    while (words.length > 2 && trailingStopwords.has(words[words.length - 1].toLowerCase())) {
+      words.pop();
+    }
+    title = words.join(' ').replace(/[,;:\-–—]+$/, '').trim();
   }
 
   return title;
@@ -1148,7 +1196,7 @@ export async function suggestTitleWithGemini(
     ? tags.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 8)
     : [];
 
-  const prompt = `Buatkan SATU judul terbaik yang ringkas, spesifik, dan akurat untuk ${
+  const prompt = `Buatkan SATU judul terbaik yang singkat, padat, spesifik, dan akurat untuk ${
     kind === 'fragment' ? 'Fragment' : 'Catatan'
   } berikut.
 
@@ -1165,30 +1213,32 @@ ISI ${sampled ? '(Ringkasan Pintar dari catatan panjang)' : '(Lengkap)'}:
 ${excerptedContent}
 
 ATURAN KETAT JUDUL:
-1. Ikuti bahasa utama isi teks (jika teks berbahasa Indonesia buat judul Bahasa Indonesia yang alami; jika bahasa Inggris buat judul Bahasa Inggris).
-2. Panjang ideal 3–9 kata (maksimal 80 karakter), langsung merangkum inti gagasan, observasi, atau argumen utama secara konkret — hindari judul klise/terlalu umum seperti "Catatan Hari Ini", "Refleksi Pribadi", atau "Pemikiran Baru".
-3. Jangan gunakan tanda kutip di awal/akhir, jangan pakai format Markdown (#, **), dan jangan akhiri dengan tanda titik.
-4. Kembalikan hanya satu judul final paling kuat.`;
+1. Ikuti bahasa utama isi teks (teks Bahasa Indonesia -> judul Bahasa Indonesia alami; teks Bahasa Inggris -> judul Bahasa Inggris alami).
+2. HARUS SINGKAT & PADAT: Ideal 3–6 kata, maksimal 55–60 karakter. Langsung tangkap inti gagasan secara konkret tanpa bertele-tele.
+3. DILARANG membuat judul dua bagian dengan titik dua (:) seperti "Topik Utama: Penjelasan Panjang..." yang membuat judul kepanjangan, serta hindari judul klise seperti "Catatan Hari Ini" atau "Refleksi Pribadi".
+4. Jangan gunakan tanda kutip di awal/akhir, jangan pakai format Markdown (#, **), dan jangan akhiri dengan tanda titik.
+5. Kembalikan hanya satu judul final paling kuat.`;
 
   const { data: result, providerUsed, modelUsed, fallbackUsed, aiTrace } =
     await callAiWithDelayedRetry(envOrKey, aiRouting, {
       systemInstruction:
-        'Kamu adalah editor pengetahuan pribadi di Noesis. Tugasmu merumuskan satu judul catatan yang ringkas, jernih, spesifik, dan memikat tanpa clickbait.',
+        'Kamu adalah editor pengetahuan pribadi di Noesis. Tugasmu merumuskan satu judul catatan yang ringkas (3-6 kata, maks 60 karakter), jernih, spesifik, dan memikat tanpa bertele-tele atau clickbait.',
       prompt,
       responseFormat: 'json',
       thinkingLevel: 'MINIMAL',
+      temperature: 0.25,
       geminiSchema: {
         type: Type.OBJECT,
         properties: {
           title: {
             type: Type.STRING,
-            description: 'Satu judul ringkas (3-9 kata, tanpa tanda kutip atau titik akhir).',
+            description: 'Satu judul ringkas (3-6 kata, maksimal 60 karakter, tanpa tanda kutip, titik dua panjang, atau titik akhir).',
           },
         },
         required: ['title'],
       },
       jsonShapeHint: `{
-  "title": "string (3-9 kata tanpa tanda kutip atau titik akhir)"
+  "title": "string (3-6 kata, maks 60 karakter, tanpa tanda kutip atau titik akhir)"
 }`,
     });
 

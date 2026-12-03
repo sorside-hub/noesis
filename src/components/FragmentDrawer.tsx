@@ -79,6 +79,11 @@ export const FragmentDrawer: React.FC = () => {
   const [tagSuggestResult, setTagSuggestResult] = useState<TagSuggestionResult | null>(null);
   const [pendingTagSuggestions, setPendingTagSuggestions] = useState<string[]>([]);
   const [isCapturing, setIsCapturing] = useState(false);
+  const [isGeneratingTitle, setIsGeneratingTitle] = useState(false);
+  const [titleError, setTitleError] = useState<string | null>(null);
+
+  const titleRef = useRef(title);
+  titleRef.current = title;
 
   const drawerSessionKey = `${isFragmentDrawerOpen}:${activeFragmentId || 'new'}`;
   const drawerSessionKeyRef = useRef(drawerSessionKey);
@@ -174,6 +179,8 @@ export const FragmentDrawer: React.FC = () => {
     setTagSuggestResult(null);
     setPendingTagSuggestions([]);
     setIsCapturing(false);
+    setIsGeneratingTitle(false);
+    setTitleError(null);
     // Intentionally depend on [activeFragmentId, isFragmentDrawerOpen] (not [activeFragment])
     // so live typing or background sync updates never overwrite cursor / input state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -240,6 +247,7 @@ export const FragmentDrawer: React.FC = () => {
 
   const handleTitleChange = (val: string) => {
     setTitle(val);
+    if (titleError) setTitleError(null);
     if (!isCreateMode && activeFragment) {
       updateFragment(activeFragment.id, { title: val });
     }
@@ -247,8 +255,57 @@ export const FragmentDrawer: React.FC = () => {
 
   const handleContentChange = (val: string) => {
     setContent(val);
+    if (titleError) setTitleError(null);
     if (!isCreateMode && activeFragment) {
       updateFragment(activeFragment.id, { content: val });
+    }
+  };
+
+  const handleGenerateTitle = async () => {
+    if (isGeneratingTitle || isCapturing || isPromoting) return;
+
+    const requestKey = drawerSessionKeyRef.current;
+    const targetFragmentId = !isCreateMode && activeFragment ? activeFragment.id : null;
+    const titleAtStart = titleRef.current;
+    const trimmedContent = content.trim();
+
+    if (trimmedContent.length < 6) {
+      setTitleError(
+        'Tulis isi fragment dulu (minimal beberapa kata) sebelum membuat judul otomatis.'
+      );
+      return;
+    }
+
+    setIsGeneratingTitle(true);
+    setTitleError(null);
+
+    try {
+      const res = await requestSuggestTitle({
+        kind: 'fragment',
+        content: trimmedContent,
+        currentTitle: titleAtStart.trim() || undefined,
+        source: source.trim() || undefined,
+        itemType: selectedType,
+        tags: tagsList,
+      });
+
+      if (drawerSessionKeyRef.current !== requestKey) return;
+      if (titleRef.current !== titleAtStart) return;
+
+      if (res.title) {
+        setTitle(res.title);
+        if (targetFragmentId) {
+          updateFragment(targetFragmentId, { title: res.title });
+          flushFragmentSave(targetFragmentId);
+        }
+      }
+    } catch (err: any) {
+      if (drawerSessionKeyRef.current !== requestKey) return;
+      setTitleError(err?.message || 'Gagal membuat judul otomatis.');
+    } finally {
+      if (drawerSessionKeyRef.current === requestKey) {
+        setIsGeneratingTitle(false);
+      }
     }
   };
 
@@ -362,7 +419,7 @@ export const FragmentDrawer: React.FC = () => {
   // Submit in Create Mode
   const handleCreateSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (isCapturing || isSavedNotice) return;
+    if (isCapturing || isGeneratingTitle || isSavedNotice) return;
 
     const trimmedTitle = title.trim();
     const trimmedContent = content.trim();
@@ -596,18 +653,57 @@ export const FragmentDrawer: React.FC = () => {
 
           {/* Seamless Title & Content Writing Canvas */}
           <div className="space-y-2">
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => handleTitleChange(e.target.value)}
-              onBlur={handleFieldBlur}
-              className="w-full font-serif text-xl sm:text-2xl font-medium text-[#221F1D] dark:text-[#EDE8E1] placeholder:text-[#9C9388]/65 dark:placeholder:text-[#736C62] bg-transparent border-none focus:outline-none py-0.5"
-              placeholder={
-                isCreateMode
-                  ? 'Title (opsional — terisi otomatis saat Capture)...'
-                  : 'Untitled Fragment...'
-              }
-            />
+            <div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => handleTitleChange(e.target.value)}
+                  onBlur={handleFieldBlur}
+                  className="flex-1 min-w-0 font-serif text-xl sm:text-2xl font-medium text-[#221F1D] dark:text-[#EDE8E1] placeholder:text-[#9C9388]/65 dark:placeholder:text-[#736C62] bg-transparent border-none focus:outline-none py-0.5"
+                  placeholder={
+                    isCreateMode
+                      ? 'Title (opsional — terisi otomatis saat Capture)...'
+                      : 'Untitled Fragment...'
+                  }
+                />
+                <button
+                  type="button"
+                  onClick={handleGenerateTitle}
+                  disabled={isGeneratingTitle || isCapturing || isPromoting}
+                  title={
+                    title.trim()
+                      ? 'Buat ulang judul otomatis dengan AI'
+                      : 'Buat judul otomatis dengan AI'
+                  }
+                  aria-label={
+                    title.trim()
+                      ? 'Buat ulang judul otomatis dengan AI'
+                      : 'Buat judul otomatis dengan AI'
+                  }
+                  className="shrink-0 w-8 h-8 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#F5EFEB]/70 dark:bg-[#221F1E] text-[#6B635B] dark:text-[#A8A196] hover:text-[#9A3412] dark:hover:text-[#EA580C] hover:border-[#9A3412]/40 dark:hover:border-[#EA580C]/40 hover:bg-[#9A3412]/5 dark:hover:bg-[#EA580C]/10 disabled:opacity-60 transition-colors flex items-center justify-center cursor-pointer"
+                >
+                  {isGeneratingTitle ? (
+                    <Loader2 size={14} className="animate-spin text-[#9A3412] dark:text-[#EA580C]" />
+                  ) : (
+                    <Sparkles size={14} />
+                  )}
+                </button>
+              </div>
+              {titleError && (
+                <div className="mt-1.5 flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400">
+                  <span>{titleError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setTitleError(null)}
+                    className="p-0.5 rounded hover:bg-[#E8E2D8]/50 dark:hover:bg-[#2F2B28]"
+                    aria-label="Tutup pesan error judul"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              )}
+            </div>
 
             <div className="h-px w-full bg-[#E8E2D8]/80 dark:bg-[#2F2B28]" />
 
@@ -874,7 +970,7 @@ export const FragmentDrawer: React.FC = () => {
             <button
               type="button"
               onClick={() => handleCreateSubmit()}
-              disabled={isCapturing || isSavedNotice || (!title.trim() && !content.trim())}
+              disabled={isCapturing || isGeneratingTitle || isSavedNotice || (!title.trim() && !content.trim())}
               className="px-4 py-2 rounded-xl bg-[#9A3412] dark:bg-[#EA580C] text-white text-xs font-medium hover:bg-[#78280E] dark:hover:bg-[#C2410C] disabled:opacity-50 transition-colors shadow-xs flex items-center gap-1.5"
             >
               {isCapturing ? (
@@ -946,26 +1042,18 @@ export const FragmentDrawer: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <div className="px-3.5 sm:px-5 py-2.5 sm:py-3.5 flex items-center justify-between gap-2">
+              <div className="px-3.5 sm:px-5 py-2.5 sm:py-3.5">
                 <button
                   type="button"
                   onClick={() => {
                     setPromoteError(null);
                     setShowPromoteConfirm(true);
                   }}
-                  className="px-3 py-2 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] hover:border-[#9A3412] hover:text-[#9A3412] dark:hover:text-[#EA580C] transition-colors flex items-center gap-1.5"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] hover:border-[#9A3412] hover:text-[#9A3412] dark:hover:text-[#EA580C] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                   title="Pindahkan menjadi Note lengkap di Library (termasuk relasi & embedding) lalu hapus fragment lama"
                 >
                   <FileText size={13} />
                   <span>Kembangkan jadi Note</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={closeFragmentDrawer}
-                  className="px-4 py-2 rounded-xl bg-[#9A3412] dark:bg-[#EA580C] text-white text-xs font-medium hover:bg-[#78280E] dark:hover:bg-[#C2410C] transition-colors shadow-xs"
-                >
-                  Done
                 </button>
               </div>
             )}
