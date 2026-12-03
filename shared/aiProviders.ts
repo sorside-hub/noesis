@@ -195,17 +195,17 @@ export const AI_PROVIDER_CATALOG: Record<AiProviderId, AiProviderDefinition> = {
     shortLabel: 'Groq',
     description: 'Inferensi ultra-cepat untuk model open-weights.',
     envVarHint: 'GROQ_API_KEY',
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: 'openai/gpt-oss-120b',
     presets: [
       {
-        id: 'llama-3.3-70b-versatile',
-        label: 'Llama 3.3 70B Versatile',
-        note: 'Cepat & seimbang untuk drafting dan ringkasan',
+        id: 'openai/gpt-oss-120b',
+        label: 'GPT-OSS 120B (OpenAI)',
+        note: 'Model utama berkapasitas besar untuk penalaran & sintesis cepat',
       },
       {
-        id: 'llama-3.1-8b-instant',
-        label: 'Llama 3.1 8B Instant',
-        note: 'Latensi sangat rendah — ideal untuk fallback cepat',
+        id: 'openai/gpt-oss-20b',
+        label: 'GPT-OSS 20B (OpenAI)',
+        note: 'Sangat cepat & ringan — cocok untuk tagging, judul, atau fallback',
       },
       {
         id: 'qwen/qwen3-32b',
@@ -214,7 +214,7 @@ export const AI_PROVIDER_CATALOG: Record<AiProviderId, AiProviderDefinition> = {
       },
     ],
     allowCustomModel: true,
-    customModelPlaceholder: 'mis. deepseek-r1-distill-llama-70b',
+    customModelPlaceholder: 'mis. openai/gpt-oss-120b atau qwen/qwen3-32b',
   },
   custom: {
     id: 'custom',

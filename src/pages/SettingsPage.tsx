@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNoesis } from '../context/NoesisContext';
 import { useBackOverlay } from '../hooks/useBackOverlay';
 import { useScrollRestoration } from '../hooks/useScrollRestoration';
@@ -21,6 +21,7 @@ import {
   Cpu,
   RefreshCw,
   AlertTriangle,
+  X,
 } from 'lucide-react';
 import { SUPABASE_SQL_SCRIPT } from '../data/supabaseSchema';
 import {
@@ -64,6 +65,16 @@ export const SettingsPage: React.FC = () => {
     const def = AI_PROVIDER_CATALOG[aiRouting.fallback.provider];
     return !def.presets.some((p) => p.id === aiRouting.fallback.model);
   });
+  const [primaryModelDraft, setPrimaryModelDraft] = useState<string>(aiRouting.primary.model);
+  const [fallbackModelDraft, setFallbackModelDraft] = useState<string>(aiRouting.fallback.model);
+
+  useEffect(() => {
+    setPrimaryModelDraft(aiRouting.primary.model);
+  }, [aiRouting.primary.model]);
+
+  useEffect(() => {
+    setFallbackModelDraft(aiRouting.fallback.model);
+  }, [aiRouting.fallback.model]);
   const [copiedExport, setCopiedExport] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
@@ -499,18 +510,40 @@ export const SettingsPage: React.FC = () => {
                     <option value="__custom__">+ Tulis Model ID Kustom...</option>
                   </select>
                 ) : (
-                  <input
-                    type="text"
-                    value={aiRouting.primary.model}
-                    onChange={(e) =>
-                      setAiRouting({
-                        ...aiRouting,
-                        primary: { ...aiRouting.primary, model: e.target.value },
-                      })
-                    }
-                    placeholder={primaryProviderDef.customModelPlaceholder}
-                    className="w-full text-xs px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--canvas-bg)] text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent-terracotta)]"
-                  />
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={primaryModelDraft}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setPrimaryModelDraft(raw);
+                        const trimmed = raw.trim();
+                        if (trimmed) {
+                          setAiRouting({
+                            ...aiRouting,
+                            primary: { ...aiRouting.primary, model: trimmed },
+                          });
+                        }
+                      }}
+                      onBlur={() => {
+                        if (!primaryModelDraft.trim()) {
+                          setPrimaryModelDraft(aiRouting.primary.model);
+                        }
+                      }}
+                      placeholder={primaryProviderDef.customModelPlaceholder}
+                      className="w-full text-xs pl-3 pr-8 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--canvas-bg)] text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent-terracotta)]"
+                    />
+                    {primaryModelDraft.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setPrimaryModelDraft('')}
+                        aria-label="Hapus teks model utama"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors"
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -636,18 +669,40 @@ export const SettingsPage: React.FC = () => {
                         <option value="__custom__">+ Tulis Model ID Kustom...</option>
                       </select>
                     ) : (
-                      <input
-                        type="text"
-                        value={aiRouting.fallback.model}
-                        onChange={(e) =>
-                          setAiRouting({
-                            ...aiRouting,
-                            fallback: { ...aiRouting.fallback, model: e.target.value },
-                          })
-                        }
-                        placeholder={fallbackProviderDef.customModelPlaceholder}
-                        className="w-full text-xs px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--canvas-bg)] text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent-terracotta)]"
-                      />
+                      <div className="relative">
+                        <input
+                          type="text"
+                          value={fallbackModelDraft}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setFallbackModelDraft(raw);
+                            const trimmed = raw.trim();
+                            if (trimmed) {
+                              setAiRouting({
+                                ...aiRouting,
+                                fallback: { ...aiRouting.fallback, model: trimmed },
+                              });
+                            }
+                          }}
+                          onBlur={() => {
+                            if (!fallbackModelDraft.trim()) {
+                              setFallbackModelDraft(aiRouting.fallback.model);
+                            }
+                          }}
+                          placeholder={fallbackProviderDef.customModelPlaceholder}
+                          className="w-full text-xs pl-3 pr-8 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--canvas-bg)] text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent-terracotta)]"
+                        />
+                        {fallbackModelDraft.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setFallbackModelDraft('')}
+                            aria-label="Hapus teks model fallback"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
