@@ -148,9 +148,13 @@ export const FragmentsPage: React.FC = () => {
       if (showFavoritesOnly && !f.starred) return false;
       if (selectedType !== 'all' && f.type !== selectedType) return false;
       if (q) {
+        const tagQ = q.replace(/^#+/, '').trim();
         const matchTitle = f.title.toLowerCase().includes(q);
         const matchContent = f.content.toLowerCase().includes(q);
-        const matchTags = f.tags.some((t) => t.toLowerCase().includes(q));
+        const matchTags = f.tags.some((t) => {
+          const lt = t.toLowerCase();
+          return lt.includes(q) || (tagQ.length > 0 && lt.includes(tagQ));
+        });
         const matchSource = f.source?.toLowerCase().includes(q);
         const isKeywordMatch = Boolean(matchTitle || matchContent || matchTags || matchSource);
         if (isSemanticActive) {

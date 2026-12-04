@@ -1820,6 +1820,66 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
 
                 <div className="h-px w-full bg-[#E8E2D8] dark:bg-[#2F2B28] my-3 sm:my-6" />
 
+                {/* Empty State Sentence Starter Helper (disappears as soon as user types) */}
+                {(() => {
+                  const isEditorEmpty = Boolean(
+                    editor && (editor.isEmpty || editor.getText().trim().length === 0)
+                  );
+                  if (!isEditorEmpty) return null;
+                  return (
+                    <div className="mb-4 sm:mb-6 p-3 sm:p-4 rounded-2xl bg-[#F5EFEB]/60 dark:bg-[#1E1C1A]/60 border border-dashed border-[#E8E2D8] dark:border-[#2F2B28] text-xs space-y-2.5 select-none animate-in fade-in duration-200">
+                      <div className="flex items-center justify-between gap-2 text-[#6B635B] dark:text-[#A8A196]">
+                        <div className="flex items-center gap-1.5 font-medium text-[#221F1D] dark:text-[#EDE8E1]">
+                          <Sparkles size={13} className="text-[#9A3412] dark:text-[#EA580C]" />
+                          <span>Bingung mulai dari mana?</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openAiAssistant(null, 'ask')}
+                          className="text-[11px] font-mono text-[#9A3412] dark:text-[#EA580C] hover:underline cursor-pointer"
+                        >
+                          Atau wawancarai saya di Ask &rarr;
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                        {[
+                          {
+                            label: 'Apa yang terjadi?',
+                            starter: 'Hari ini ada satu hal yang bikin aku kepikiran: ',
+                          },
+                          {
+                            label: 'Unek-unek / pertanyaan',
+                            starter: 'Belakangan ini aku sering bertanya-tanya kenapa ',
+                          },
+                          {
+                            label: 'Gagasan / observasi',
+                            starter: 'Gagasan menarik yang baru aku temukan adalah ',
+                          },
+                        ].map((promptItem) => (
+                          <button
+                            key={promptItem.label}
+                            type="button"
+                            onClick={() => {
+                              if (editor) {
+                                editor.commands.setContent(`<p>${promptItem.starter}</p>`);
+                                editor.commands.focus('end');
+                              }
+                            }}
+                            className="text-left p-2.5 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] hover:border-[#9A3412] dark:hover:border-[#EA580C] hover:text-[#9A3412] dark:hover:text-[#EA580C] text-[#6B635B] dark:text-[#A8A196] transition-colors cursor-pointer group"
+                          >
+                            <span className="block font-medium text-[11px] text-[#221F1D] dark:text-[#EDE8E1] group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C]">
+                              {promptItem.label}
+                            </span>
+                            <span className="block text-[10px] text-[#9C9388] truncate mt-0.5">
+                              &ldquo;{promptItem.starter}&hellip;&rdquo;
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Tiptap Canvas */}
                 <EditorContent editor={editor} className="cursor-text pb-8 md:pb-24" />
               </div>

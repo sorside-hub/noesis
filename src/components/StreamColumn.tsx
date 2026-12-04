@@ -80,9 +80,13 @@ export const StreamColumn: React.FC = () => {
       // Keyword query filtering
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
+        const tagQ = q.replace(/^#+/, '').trim();
         const matchTitle = note.title.toLowerCase().includes(q);
         const matchExcerpt = note.excerpt.toLowerCase().includes(q);
-        const matchTags = note.tags.some((t) => t.toLowerCase().includes(q));
+        const matchTags = note.tags.some((t) => {
+          const lt = t.toLowerCase();
+          return lt.includes(q) || (tagQ.length > 0 && lt.includes(tagQ));
+        });
         return matchTitle || matchExcerpt || matchTags;
       }
 

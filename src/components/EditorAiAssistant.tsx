@@ -465,7 +465,7 @@ const SELECTION_PRESETS: {
   { id: 'shorten', label: 'Persingkat', icon: Minimize2 },
   { id: 'expand', label: 'Perluas', icon: Maximize2 },
   { id: 'bullets', label: 'Jadikan Poin', icon: ListChecks },
-  { id: 'critique', label: 'Uji Argumen', icon: MessageSquareText },
+  { id: 'critique', label: 'Uji Kejelasan', icon: MessageSquareText },
 ];
 
 const CURSOR_PRESETS: {
@@ -479,6 +479,11 @@ const CURSOR_PRESETS: {
 ];
 
 const ASK_QUICK_STARTERS: { label: string; prompt: string }[] = [
+  {
+    label: 'Wawancarai aku',
+    prompt:
+      'Wawancarai aku secara santai untuk menulis catatan ini: ajukan 1 pertanyaan pembuka dulu tentang apa ide atau kejadian yang lagi kupikirkan.',
+  },
   {
     label: 'Kelemahan argumen?',
     prompt:
@@ -571,6 +576,38 @@ export const EditorAiSheet: React.FC<EditorAiSheetProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const askInputRef = useRef<HTMLTextAreaElement | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const [isMobileDevice, setIsMobileDevice] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.innerWidth < 768 ||
+      ('ontouchstart' in window && window.innerWidth < 1024) ||
+      (navigator.maxTouchPoints > 0 && window.innerWidth < 1024)
+    );
+  });
+
+  useEffect(() => {
+    const updateDeviceMode = () => {
+      const isMobile =
+        window.innerWidth < 768 ||
+        ('ontouchstart' in window && window.innerWidth < 1024) ||
+        (navigator.maxTouchPoints > 0 && window.innerWidth < 1024);
+      setIsMobileDevice(isMobile);
+    };
+    window.addEventListener('resize', updateDeviceMode);
+    return () => window.removeEventListener('resize', updateDeviceMode);
+  }, []);
+
+  // Elastic auto-growing textarea for Ask Noesis composer
+  useEffect(() => {
+    const el = askInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const scrollH = el.scrollHeight;
+    const nextHeight = Math.min(Math.max(scrollH, 36), 128);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = scrollH > 128 ? 'auto' : 'hidden';
+  }, [askInput, isOpen, activeTab]);
 
   const isKeyboardOpen = useVirtualKeyboardOpen();
   useBackOverlay(isOpen && !isLoading && !isAskLoading, onClose, overlayKey);
@@ -892,6 +929,13 @@ export const EditorAiSheet: React.FC<EditorAiSheetProps> = ({
 
   const handleAskInputChange = (val: string) => {
     setAskInput(val);
+    if (askInputRef.current) {
+      askInputRef.current.style.height = 'auto';
+      const scrollH = askInputRef.current.scrollHeight;
+      const nextHeight = Math.min(Math.max(scrollH, 36), 128);
+      askInputRef.current.style.height = `${nextHeight}px`;
+      askInputRef.current.style.overflowY = scrollH > 128 ? 'auto' : 'hidden';
+    }
     const mentionMatch = val.match(/(?:^|\s)@([^\s@]{0,28})$/);
     if (mentionMatch) {
       setMentionQuery(mentionMatch[1] || '');
@@ -1613,35 +1657,94 @@ export const EditorAiSheet: React.FC<EditorAiSheetProps> = ({
                 e.preventDefault();
                 void sendAskMessage();
               }}
-              className="px-3 sm:px-4 py-2.5 border-t border-[#E8E2D8] dark:border-[#2F2B28] bg-[#F5EFEB]/80 dark:bg-[#151413] flex items-end gap-2 shrink-0 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
+              className="px-3 sm:px-4 py-2.5 border-t border-[#E8E2D8] dark:border-[#2F2B28] bg-[#F5EFEB]/90 dark:bg-[#151413] shrink-0 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
             >
-              <textarea
-                ref={askInputRef}
-                rows={1}
-                value={askInput}
-                onChange={(e) => handleAskInputChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void sendAskMessage();
+              <div className="flex items-end gap-1.5 p-1.5 rounded-2xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] shadow-xs focus-within:border-[#9A3412] dark:focus-within:border-[#EA580C] focus-within:ring-1 focus-within:ring-[#9A3412]/20 dark:focus-within:ring-[#EA580C]/20 transition-all">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMentionQuery('');
+                    setShowMentionPicker((prev) => !prev);
+                  }}
+                  aria-label="Sertakan konteks catatan atau fragment"
+                  title="Sertakan referensi catatan atau fragment (@)"
+                  className={`p-2 rounded-xl transition-colors shrink-0 flex items-center justify-center cursor-pointer mb-0.5 ${
+                    showMentionPicker
+                      ? 'bg-[#9A3412]/15 text-[#9A3412] dark:bg-[#EA580C]/20 dark:text-[#EA580C]'
+                      : 'text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#FAF7F2] dark:hover:bg-[#2A2624]'
+                  }`}
+                >
+                  <AtSign size={16} />
+                </button>
+
+                <textarea
+                  ref={askInputRef}
+                  rows={1}
+                  value={askInput}
+                  onChange={(e) => handleAskInputChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    // Cmd+Enter or Ctrl+Enter always submits regardless of platform
+                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                      e.preventDefault();
+                      void sendAskMessage();
+                      return;
+                    }
+
+                    // On mobile/touch keyboards, plain Enter creates a newline for multi-line thoughts;
+                    // message sending is deliberately triggered by tapping the Send button.
+                    if (isMobileDevice) {
+                      return;
+                    }
+
+                    // On desktop physical keyboards: Enter sends, Shift+Enter creates a newline
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void sendAskMessage();
+                    }
+                  }}
+                  disabled={isAskLoading}
+                  placeholder={
+                    isMobileDevice
+                      ? 'Tanya catatan ini...'
+                      : 'Tanya catatan ini... (@ untuk konteks)'
                   }
-                }}
-                disabled={isAskLoading}
-                placeholder="Tanya tentang catatan ini... (ketik @ untuk tambah catatan)"
-                className="flex-1 min-w-0 max-h-28 text-xs sm:text-[13px] px-3 py-2 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1] placeholder:text-[#9C9388] focus:outline-none focus:border-[#9A3412] dark:focus:border-[#EA580C] resize-none leading-relaxed"
-              />
-              <button
-                type="submit"
-                disabled={!askInput.trim() || isAskLoading}
-                aria-label="Kirim pertanyaan ke Ask Noesis"
-                className="p-2.5 rounded-xl bg-[#9A3412] dark:bg-[#EA580C] text-white hover:bg-[#78280E] dark:hover:bg-[#C2410C] disabled:opacity-45 transition-colors shrink-0 flex items-center justify-center cursor-pointer"
-              >
-                {isAskLoading ? (
-                  <Loader2 size={15} className="animate-spin" />
-                ) : (
-                  <Send size={15} />
-                )}
-              </button>
+                  className="flex-1 min-w-0 py-1.5 px-1 text-xs sm:text-[13px] bg-transparent text-[#221F1D] dark:text-[#EDE8E1] placeholder:text-[#9C9388] focus:outline-none resize-none leading-relaxed"
+                />
+
+                <button
+                  type="submit"
+                  disabled={!askInput.trim() || isAskLoading}
+                  aria-label="Kirim pertanyaan ke Ask Noesis"
+                  className="p-2 sm:p-2.5 rounded-xl bg-[#9A3412] dark:bg-[#EA580C] text-white hover:bg-[#78280E] dark:hover:bg-[#C2410C] disabled:opacity-35 disabled:hover:bg-[#9A3412] dark:disabled:hover:bg-[#EA580C] transition-colors shrink-0 flex items-center justify-center cursor-pointer mb-0.5"
+                >
+                  {isAskLoading ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Send size={15} />
+                  )}
+                </button>
+              </div>
+
+              {!isMobileDevice && (
+                <div className="flex items-center justify-between px-2 pt-1.5 text-[10px] text-[#9C9388] select-none">
+                  <span>
+                    Tekan{' '}
+                    <kbd className="font-mono bg-[#E8E2D8]/60 dark:bg-[#2A2624] px-1 py-0.5 rounded text-[9px] text-[#6B635B] dark:text-[#A8A196]">
+                      Enter
+                    </kbd>{' '}
+                    untuk kirim,{' '}
+                    <kbd className="font-mono bg-[#E8E2D8]/60 dark:bg-[#2A2624] px-1 py-0.5 rounded text-[9px] text-[#6B635B] dark:text-[#A8A196]">
+                      Shift+Enter
+                    </kbd>{' '}
+                    untuk baris baru
+                  </span>
+                  {attachments.length > 0 && (
+                    <span className="font-mono text-[#9A3412] dark:text-[#EA580C]">
+                      {attachments.length} konteks aktif
+                    </span>
+                  )}
+                </div>
+              )}
             </form>
           </>
         )}

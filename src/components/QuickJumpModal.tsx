@@ -195,14 +195,20 @@ export const QuickJumpModal: React.FC = () => {
     const matchedNoteIds = new Set<string>();
     const matchedFragmentIds = new Set<string>();
 
+    const tagQ = q.replace(/^#+/, '').trim();
+
     const matchedNotes: QuickJumpItem[] = notes
       .filter((n) => {
         const plain = cleanTextForEmbedding(n.content || '').toLowerCase();
+        const matchTag = n.tags.some((t) => {
+          const lt = t.toLowerCase();
+          return lt.includes(q) || (tagQ.length > 0 && lt.includes(tagQ));
+        });
         return (
           (n.title || '').toLowerCase().includes(q) ||
           plain.includes(q) ||
           (n.source || '').toLowerCase().includes(q) ||
-          n.tags.some((t) => t.toLowerCase().includes(q))
+          matchTag
         );
       })
       .map((n) => {
@@ -225,11 +231,15 @@ export const QuickJumpModal: React.FC = () => {
 
     const matchedFragments: QuickJumpItem[] = fragments
       .filter((f) => {
+        const matchTag = f.tags.some((t) => {
+          const lt = t.toLowerCase();
+          return lt.includes(q) || (tagQ.length > 0 && lt.includes(tagQ));
+        });
         return (
           (f.title || '').toLowerCase().includes(q) ||
           (f.content || '').toLowerCase().includes(q) ||
           (f.source || '').toLowerCase().includes(q) ||
-          f.tags.some((t) => t.toLowerCase().includes(q))
+          matchTag
         );
       })
       .map((f) => {

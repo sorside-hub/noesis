@@ -194,11 +194,15 @@ export const LibraryPage: React.FC = () => {
       // Standard search query (title, content, tags, source)
       if (search.trim()) {
         const q = search.toLowerCase();
+        const tagQ = q.replace(/^#+/, '').trim();
         const matchTitle = n.title?.toLowerCase().includes(q);
         const matchContent = n.content?.toLowerCase().includes(q);
         const matchExcerpt = n.excerpt?.toLowerCase().includes(q);
         const matchSource = n.source?.toLowerCase().includes(q);
-        const matchTags = n.tags?.some((t) => t.toLowerCase().includes(q));
+        const matchTags = n.tags?.some((t) => {
+          const lt = t.toLowerCase();
+          return lt.includes(q) || (tagQ.length > 0 && lt.includes(tagQ));
+        });
         if (!matchTitle && !matchContent && !matchExcerpt && !matchSource && !matchTags) {
           return false;
         }

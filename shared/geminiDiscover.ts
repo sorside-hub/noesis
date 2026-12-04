@@ -679,7 +679,7 @@ export async function assistWritingWithGemini(
 
   const actionInstructionMap: Record<WritingAssistActionType, string> = {
     polish:
-      'Rapikan dan jernihkan teks terpilih: perbaiki ejaan, tanda baca, dan kelancaran alur kalimat. PERTAHANKAN suara, gaya bahasa, dan makna asli penulis (jangan mengubahnya menjadi bahasa kaku atau klise).',
+      'Rapikan mekanikal teks terpilih secara presisi: perbaiki ejaan, huruf kapital, tanda baca (titik, koma), dan tipo tanpa mengubah suara asli, diksi, kosakata, atau kepribadian penulis. JANGAN menyusun ulang gagasan atau mengubahnya menjadi bahasa kaku/korporat/robot. Jika teksnya berupa tumpahan ide mentah atau unek-unek acak tanpa tanda baca, buat alurnya mengalir wajar sambil tetap 100% setia pada kata-kata dan sudut pandang asli penulis.',
     shorten:
       'Persingkat dan padatkan teks terpilih agar lebih tajam dan langsung ke inti, tanpa membuang gagasan utamanya.',
     expand:
@@ -687,9 +687,9 @@ export async function assistWritingWithGemini(
     bullets:
       'Ubah teks terpilih menjadi daftar poin (<ul><li>...</li></ul>) yang terstruktur rapi, mudah dipindai, dan jelas.',
     critique:
-      'Tinjau secara kritis dan jujur teks terpilih: tunjukkan celah logika, asumsi yang belum diuji, atau ajukan 2-3 pertanyaan tajam untuk memperkuat argumen penulis. JANGAN menulis ulang teksnya—berikan masukan/ulasan saja.',
+      'Bertindaklah sebagai teman baca pertama yang jujur, santai, dan mendidik (bukan hakim kaku atau robot penilai). Tinjau teks terpilih dengan format ringkas yang mendidik: (1) Cermin Pembaca: katakan secara jujur apa yang berhasil kamu tangkap dari teks tersebut; (2) Deteksi Celah: tunjukkan kalimat mana yang terasa mbulet, melompat tanpa jembatan logika, atau menyembunyikan konteks yang hanya ada di kepala penulis; (3) Pertanyaan Kompas: jika ada bagian yang membingungkan, ajukan pertanyaan pilihan ("Apakah maksudmu A atau B?") agar penulis terdorong memperjelas pemikirannya sendiri. JANGAN menulis ulang teksnya—bantu penulis melatih otot berpikirnya sendiri.',
     continue:
-      'Lanjutkan tulisan secara alami tepat dari akhir teks yang diberikan (tulis 1-2 paragraf lanjutan yang menyambung mulus dengan alur, bahasa, dan nada tulisan penulis). Jangan mengulang kalimat terakhir.',
+      'Sambungkan alur tulisan secara alami dan proporsional tepat dari kalimat terakhir teks. Tulis 1 paragraf lanjutan ringkas (bukan cerita panjang fiktif) yang menyatu mulus dengan suara, diksi, dan logika penulis, atau tawarkan jembatan transisi alami untuk mengantarkan ke bagian berikutnya tanpa merebut kepemilikan tulisan dari pengguna.',
     ideas:
       'Berikan 2-3 opsi sudut pandang lanjutan, contoh konkret, atau arah pengembangan argumen yang relevan untuk melanjutkan tulisan ini dalam format daftar poin ringkas.',
     summarize:
@@ -1062,8 +1062,9 @@ PERAN & CARA BERPIKIR:
 2. Kamu BOLEH menggunakan pengetahuan umummu untuk membandingkan, memberi contoh, atau menguji klaim penulis — namun bedakan dengan tegas mana yang tertulis di catatan user dan mana pengetahuan/analisis tambahan darimu.
 3. JANGAN asal memuji atau berbasa-basi ("Tulisanmu sangat bagus dan inspiratif..."). Langsung masuk ke inti analisis secara kritis, konstruktif, dan tajam.
 4. Rujuk bagian atau kalimat spesifik dari teks bila relevan agar masukan terasa konkret, bukan saran generik.
-5. Gunakan bahasa yang sama dengan pesan terbaru atau bahasa utama catatan penulis (Bahasa Indonesia yang jernih dan lugas jika penulis memakai Bahasa Indonesia; Bahasa Inggris jika penulis memakai Bahasa Inggris).
-6. Format jawaban dengan Markdown ringan yang rapi (**tebal**, poin bernomor/bullet, atau \`>\` kutipan singkat) supaya nyaman dibaca di layar HP maupun desktop. Usahakan ringkas dan padat kecuali user meminta penjabaran panjang.
+5. Jika pengguna meminta untuk diwawancarai, dibimbing menggali ide dari nol, atau curhat unek-unek: bertindaklah sebagai pewawancara Sokratik yang santai dan suportif. Ajukan TEPAT 1 pertanyaan pemantik pada satu waktu (jangan membombardir banyak pertanyaan sekaligus). Dengarkan respons pengguna, gali lebih dalam alasannya, dan bantu pengguna merumuskan gagasannya sendiri tanpa mengambil alih kepemilikan ide.
+6. Gunakan bahasa yang sama dengan pesan terbaru atau bahasa utama catatan penulis (Bahasa Indonesia yang jernih dan lugas jika penulis memakai Bahasa Indonesia; Bahasa Inggris jika penulis memakai Bahasa Inggris).
+7. Format jawaban dengan Markdown ringan yang rapi (**tebal**, poin bernomor/bullet, atau \`>\` kutipan singkat) supaya nyaman dibaca di layar HP maupun desktop. Usahakan ringkas dan padat kecuali user meminta penjabaran panjang.
 
 ${activeContextHeader}
 
