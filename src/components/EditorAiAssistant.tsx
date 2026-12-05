@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useMemo } from 'react';
+import { Marked, type RendererObject, type Tokens } from 'marked';
 import type { Editor } from '@tiptap/react';
 import {
   Sparkles,
@@ -85,103 +86,131 @@ const escapeHtml = (str: string): string =>
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 
-const formatInlineMarkdown = (escapedLine: string): string => {
-  return escapedLine
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/__([^_]+)__/g, '<strong>$1</strong>')
-    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1<em>$2</em>');
-};
+const sanitizeHtmlToken = (rawHtmlToken: string): string => {
+  const trimmed = rawHtmlToken.trim();
+  if (!trimmed) return '';
+  if (/^<br\s*\/?>$/i.test(trimmed)) return '<br />';
+  if (/^<hr\s*\/?>$/i.test(trimmed)) return '<hr />';
 
-export const copilotMarkdownToHtml = (markdown: string): string => {
-  if (!markdown) return '';
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
-  const out: string[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const rawLine = lines[i];
-    const trimmed = rawLine.trim();
-
-    if (!trimmed) {
-      i++;
-      continue;
-    }
-
-    // Headings
-    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
-    if (headingMatch) {
-      const level = headingMatch[1].length <= 2 ? 'h3' : 'h4';
-      out.push(`<${level}>${formatInlineMarkdown(escapeHtml(headingMatch[2]))}</${level}>`);
-      i++;
-      continue;
-    }
-
-    // Blockquote
-    if (trimmed.startsWith('>')) {
-      const quoteLines: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith('>')) {
-        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
-        i++;
-      }
-      out.push(
-        `<blockquote><p>${quoteLines
-          .map((l) => formatInlineMarkdown(escapeHtml(l)))
-          .join('<br />')}</p></blockquote>`
-      );
-      continue;
-    }
-
-    // Unordered list
-    if (/^[-*•]\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
-        items.push(lines[i].trim().replace(/^[-*•]\s+/, ''));
-        i++;
-      }
-      out.push(
-        `<ul>${items
-          .map((item) => `<li>${formatInlineMarkdown(escapeHtml(item))}</li>`)
-          .join('')}</ul>`
-      );
-      continue;
-    }
-
-    // Ordered list
-    if (/^\d+[.)]\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
-        items.push(lines[i].trim().replace(/^\d+[.)]\s+/, ''));
-        i++;
-      }
-      out.push(
-        `<ol>${items
-          .map((item) => `<li>${formatInlineMarkdown(escapeHtml(item))}</li>`)
-          .join('')}</ol>`
-      );
-      continue;
-    }
-
-    // Paragraph (collect consecutive non-special lines)
-    const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== '' &&
-      !/^(#{1,4}\s+|>\s?|[-*•]\s+|\d+[.)]\s+)/.test(lines[i].trim())
-    ) {
-      paraLines.push(lines[i].trim());
-      i++;
-    }
-    if (paraLines.length > 0) {
-      out.push(
-        `<p>${paraLines
-          .map((l) => formatInlineMarkdown(escapeHtml(l)))
-          .join('<br />')}</p>`
-      );
-    }
+  const safeTagMatch = trimmed.match(
+    /^<(\/?)(b|strong|i|em|u|s|del|code|sub|sup|p|ul|ol|li|blockquote)(?:\s[^>]*)?\/?>$/i
+  );
+  if (safeTagMatch) {
+    const isClose = safeTagMatch[1] === '/';
+    const tagName = safeTagMatch[2].toLowerCase();
+    return isClose ? `</${tagName}>` : `<${tagName}>`;
   }
 
-  return out.join('');
+  return escapeHtml(rawHtmlToken);
+};
+
+const createCopilotRenderer = (options?: {
+  tablesAsLists?: boolean;
+}): RendererObject => ({
+  heading({ tokens, depth }: Tokens.Heading) {
+    const inner = this.parser.parseInline(tokens);
+    const tag = depth <= 2 ? 'h3' : 'h4';
+    return `<${tag}>${inner}</${tag}>\n`;
+  },
+  html({ text }: Tokens.HTML | Tokens.Tag) {
+    return sanitizeHtmlToken(text);
+  },
+  link({ href, title, tokens }: Tokens.Link) {
+    const label = this.parser.parseInline(tokens);
+    const cleanHref = String(href || '').trim();
+    const isSafeHref = /^(?:https?:\/\/|mailto:|\/|#)/i.test(cleanHref);
+    if (!isSafeHref) return label;
+    const escapedHref = cleanHref
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const escapedTitle = title
+      ? ` title="${escapeHtml(title).replace(/"/g, '&quot;')}"`
+      : '';
+    return `<a href="${escapedHref}"${escapedTitle} target="_blank" rel="noopener noreferrer">${label}</a>`;
+  },
+  image({ href, text }: Tokens.Image) {
+    return escapeHtml(text || href || '');
+  },
+  table(token: Tokens.Table) {
+    if (options?.tablesAsLists) {
+      const headers = token.header.map((h) => this.parser.parseInline(h.tokens).trim());
+      const listItems = token.rows
+        .map((row) => {
+          const parts = row
+            .map((cell, idx) => {
+              const val = this.parser.parseInline(cell.tokens).trim();
+              if (!val) return '';
+              const label = headers[idx];
+              return label ? `<strong>${label}:</strong> ${val}` : val;
+            })
+            .filter(Boolean);
+          return parts.length > 0 ? `<li><p>${parts.join('<br />')}</p></li>` : '';
+        })
+        .filter(Boolean)
+        .join('');
+      return listItems ? `<ul>${listItems}</ul>\n` : '';
+    }
+
+    const alignClass = (align: 'center' | 'left' | 'right' | null) =>
+      align === 'center'
+        ? ' class="text-center"'
+        : align === 'right'
+        ? ' class="text-right"'
+        : '';
+
+    const headerCells = token.header
+      .map(
+        (cell) =>
+          `<th${alignClass(cell.align)}>${this.parser.parseInline(cell.tokens)}</th>`
+      )
+      .join('');
+
+    const bodyRows = token.rows
+      .map((row) => {
+        const cells = row
+          .map(
+            (cell) =>
+              `<td${alignClass(cell.align)}>${this.parser.parseInline(cell.tokens)}</td>`
+          )
+          .join('');
+        return `<tr>${cells}</tr>`;
+      })
+      .join('');
+
+    return `<div class="noesis-copilot-table-wrap"><table><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table></div>\n`;
+  },
+});
+
+const copilotChatMarked = new Marked({
+  gfm: true,
+  breaks: true,
+  async: false,
+  renderer: createCopilotRenderer({ tablesAsLists: false }),
+});
+
+const copilotEditorMarked = new Marked({
+  gfm: true,
+  breaks: true,
+  async: false,
+  renderer: createCopilotRenderer({ tablesAsLists: true }),
+});
+
+export const copilotMarkdownToHtml = (markdown: string): string => {
+  if (!markdown || !markdown.trim()) return '';
+  const rendered = copilotChatMarked.parse(markdown.replace(/\r\n?/g, '\n'), {
+    async: false,
+  });
+  return stripUnsafeHtml(rendered).trim();
+};
+
+export const copilotMarkdownToEditorHtml = (markdown: string): string => {
+  if (!markdown || !markdown.trim()) return '';
+  const rendered = copilotEditorMarked.parse(markdown.replace(/\r\n?/g, '\n'), {
+    async: false,
+  });
+  return stripUnsafeHtml(rendered).trim();
 };
 
 export const captureEditorAiSnapshot = (editor: Editor): EditorAiSnapshot => {
@@ -984,7 +1013,7 @@ export const EditorAiSheet: React.FC<EditorAiSheetProps> = ({
   };
 
   const handleInsertMessageToNote = (msg: CopilotChatMessage) => {
-    const html = copilotMarkdownToHtml(msg.text);
+    const html = copilotMarkdownToEditorHtml(msg.text);
     if (!html) return;
     const latest = getLatestSnapshot?.() || snapshot || undefined;
     const mode = latest?.mode === 'selection' ? 'insert_below' : 'insert_cursor';
@@ -995,7 +1024,7 @@ export const EditorAiSheet: React.FC<EditorAiSheetProps> = ({
   };
 
   const handleSaveMessageAsFragment = (msg: CopilotChatMessage) => {
-    const html = copilotMarkdownToHtml(msg.text);
+    const html = copilotMarkdownToEditorHtml(msg.text);
     const firstLine = msg.text
       .split('\n')
       .map((l) => l.replace(/^[#>*\-\d.\s]+/, '').trim())
@@ -1015,7 +1044,7 @@ export const EditorAiSheet: React.FC<EditorAiSheetProps> = ({
   };
 
   const handleSaveMessageAsNote = (msg: CopilotChatMessage) => {
-    const html = copilotMarkdownToHtml(msg.text) || `<p>${escapeHtml(msg.text)}</p>`;
+    const html = copilotMarkdownToEditorHtml(msg.text) || `<p>${escapeHtml(msg.text)}</p>`;
     const firstLine = msg.text
       .split('\n')
       .map((l) => l.replace(/^[#>*\-\d.\s]+/, '').trim())
@@ -1497,7 +1526,7 @@ export const EditorAiSheet: React.FC<EditorAiSheetProps> = ({
                         </div>
 
                         <div
-                          className="text-[13px] sm:text-[13.5px] leading-relaxed text-[#221F1D] dark:text-[#EDE8E1] [&_h3]:font-serif [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:mt-2.5 [&_h3]:mb-1 [&_h4]:text-xs [&_h4]:font-semibold [&_h4]:mt-2 [&_h4]:mb-1 [&_p]:mb-2 [&_p:last-child]:mb-0 [&_ul]:list-disc [&_ul]:pl-4 [&_ul]:mb-2 [&_ol]:list-decimal [&_ol]:pl-4 [&_ol]:mb-2 [&_li]:mb-1 [&_blockquote]:border-l-2 [&_blockquote]:border-[#9A3412]/45 [&_blockquote]:pl-2.5 [&_blockquote]:italic [&_blockquote]:text-[#6B635B] dark:[&_blockquote]:text-[#A8A196] [&_code]:font-mono [&_code]:text-[11px] [&_code]:px-1 [&_code]:py-0.5 [&_code]:rounded [&_code]:bg-[#FAF7F2] dark:[&_code]:bg-[#151413]"
+                          className="noesis-copilot-prose min-w-0 text-[13px] sm:text-[13.5px] leading-relaxed text-[#221F1D] dark:text-[#EDE8E1]"
                           dangerouslySetInnerHTML={{
                             __html: copilotMarkdownToHtml(msg.text),
                           }}

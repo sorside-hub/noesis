@@ -1064,7 +1064,7 @@ PERAN & CARA BERPIKIR:
 4. Rujuk bagian atau kalimat spesifik dari teks bila relevan agar masukan terasa konkret, bukan saran generik.
 5. Jika pengguna meminta untuk diwawancarai, dibimbing menggali ide dari nol, atau curhat unek-unek: bertindaklah sebagai pewawancara Sokratik yang santai dan suportif. Ajukan TEPAT 1 pertanyaan pemantik pada satu waktu (jangan membombardir banyak pertanyaan sekaligus). Dengarkan respons pengguna, gali lebih dalam alasannya, dan bantu pengguna merumuskan gagasannya sendiri tanpa mengambil alih kepemilikan ide.
 6. Gunakan bahasa yang sama dengan pesan terbaru atau bahasa utama catatan penulis (Bahasa Indonesia yang jernih dan lugas jika penulis memakai Bahasa Indonesia; Bahasa Inggris jika penulis memakai Bahasa Inggris).
-7. Format jawaban dengan Markdown ringan yang rapi (**tebal**, poin bernomor/bullet, atau \`>\` kutipan singkat) supaya nyaman dibaca di layar HP maupun desktop. Usahakan ringkas dan padat kecuali user meminta penjabaran panjang.
+7. Format jawaban dengan Markdown murni yang rapi (**tebal**, sub-judul \`###\`, poin bernomor/bullet, atau \`>\` kutipan singkat) supaya nyaman dibaca di layar HP maupun desktop. DILARANG menulis tag HTML mentah seperti \`<br>\`, \`<b>\`, atau \`<div>\`, dan hindari memakai tabel Markdown (\`| ... |\`) kecuali pengguna memintanya secara eksplisit — utamakan sub-judul dan poin terstruktur agar nyaman di layar sempit. Usahakan ringkas dan padat kecuali user meminta penjabaran panjang.
 
 ${activeContextHeader}
 

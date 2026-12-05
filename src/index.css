@@ -245,3 +245,167 @@
   background-color: color-mix(in srgb, var(--accent-terracotta) 14%, transparent);
 }
 
+/* Ask Noesis Copilot Prose & Responsive Table Styling */
+.noesis-copilot-prose {
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.noesis-copilot-prose h3 {
+  font-family: var(--font-serif);
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+  margin-top: 0.75rem;
+  margin-bottom: 0.35rem;
+}
+
+.noesis-copilot-prose h3:first-child,
+.noesis-copilot-prose h4:first-child {
+  margin-top: 0;
+}
+
+.noesis-copilot-prose h4 {
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-primary);
+  margin-top: 0.65rem;
+  margin-bottom: 0.3rem;
+}
+
+.noesis-copilot-prose p {
+  margin-bottom: 0.55rem;
+}
+
+.noesis-copilot-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.noesis-copilot-prose ul {
+  list-style-type: disc;
+  padding-left: 1.15rem;
+  margin-bottom: 0.55rem;
+}
+
+.noesis-copilot-prose ol {
+  list-style-type: decimal;
+  padding-left: 1.15rem;
+  margin-bottom: 0.55rem;
+}
+
+.noesis-copilot-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.noesis-copilot-prose li > p {
+  margin-bottom: 0.25rem;
+}
+
+.noesis-copilot-prose li > p:last-child {
+  margin-bottom: 0;
+}
+
+.noesis-copilot-prose blockquote {
+  border-left: 2px solid color-mix(in srgb, var(--accent-terracotta) 45%, transparent);
+  padding-left: 0.7rem;
+  margin: 0.55rem 0;
+  font-style: italic;
+  color: var(--text-secondary);
+}
+
+.noesis-copilot-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  padding: 0.08rem 0.3rem;
+  border-radius: 0.3rem;
+  background-color: var(--surface-subtle);
+  color: var(--accent-terracotta);
+}
+
+.noesis-copilot-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.55;
+  padding: 0.65rem 0.8rem;
+  margin: 0.55rem 0;
+  border-radius: 0.65rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--surface-subtle);
+  color: var(--text-primary);
+  overflow-x: auto;
+}
+
+.noesis-copilot-prose pre code {
+  background: none;
+  color: inherit;
+  padding: 0;
+  font-size: inherit;
+}
+
+.noesis-copilot-prose hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 0.75rem 0;
+}
+
+.noesis-copilot-prose a {
+  color: var(--accent-terracotta);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.noesis-copilot-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 0.65rem 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.65rem;
+  background-color: var(--canvas-bg);
+}
+
+.noesis-copilot-table-wrap:last-child {
+  margin-bottom: 0;
+}
+
+.noesis-copilot-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.noesis-copilot-table-wrap thead {
+  background-color: var(--surface-subtle);
+}
+
+.noesis-copilot-table-wrap th {
+  font-weight: 600;
+  color: var(--text-primary);
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--border-strong);
+  border-right: 1px solid var(--border-subtle);
+  min-width: 7.5rem;
+  vertical-align: top;
+}
+
+.noesis-copilot-table-wrap td {
+  color: var(--text-primary);
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  min-width: 8.5rem;
+  vertical-align: top;
+}
+
+.noesis-copilot-table-wrap th:last-child,
+.noesis-copilot-table-wrap td:last-child {
+  border-right: none;
+}
+
+.noesis-copilot-table-wrap tbody tr:last-child td {
+  border-bottom: none;
+}
