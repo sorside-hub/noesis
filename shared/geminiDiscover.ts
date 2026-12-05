@@ -679,7 +679,7 @@ export async function assistWritingWithGemini(
 
   const actionInstructionMap: Record<WritingAssistActionType, string> = {
     polish:
-      'Rapikan mekanikal teks terpilih secara presisi: perbaiki ejaan, huruf kapital, tanda baca (titik, koma), dan tipo tanpa mengubah suara asli, diksi, kosakata, atau kepribadian penulis. JANGAN menyusun ulang gagasan atau mengubahnya menjadi bahasa kaku/korporat/robot. Jika teksnya berupa tumpahan ide mentah atau unek-unek acak tanpa tanda baca, buat alurnya mengalir wajar sambil tetap 100% setia pada kata-kata dan sudut pandang asli penulis.',
+      'Rapikan mekanikal dan tata letak teks terpilih secara presisi tanpa mengubah suara asli, diksi, kosakata, atau kepribadian penulis: (1) perbaiki ejaan, huruf kapital, tanda baca (titik, koma, tanda tanya/seru), dan tipo; (2) bersihkan spasi ganda/berlebih serta spasi nyasar sebelum tanda baca; (3) rapikan enter/baris kosong yang berlebihan dan sambung kembali baris yang terputus tidak wajar di tengah kalimat (misalnya hasil copy-paste), namun hormati daftar poin atau jeda bagian yang disengaja; (4) jika teks menumpuk menjadi satu blok panjang yang melelahkan mata, pecah menjadi beberapa paragraf (<p>...</p>) yang rapi mengikuti pergantian fokus/napas gagasan. JANGAN menyusun ulang gagasan atau mengubahnya menjadi bahasa kaku/korporat/robot—tetap 100% setia pada kata-kata dan sudut pandang asli penulis.',
     shorten:
       'Persingkat dan padatkan teks terpilih agar lebih tajam dan langsung ke inti, tanpa membuang gagasan utamanya.',
     expand:

@@ -191,14 +191,17 @@ export const captureEditorAiSnapshot = (editor: Editor): EditorAiSnapshot => {
   const safeFrom = Math.max(0, Math.min(from, maxSize));
   const safeTo = Math.max(safeFrom, Math.min(to, maxSize));
 
+  const leafTextFn = (leafNode: { type: { name: string } }) =>
+    leafNode.type.name === 'hardBreak' ? '\n' : ' ';
+
   const selectedText = !empty
-    ? doc.textBetween(safeFrom, safeTo, '\n\n', ' ').trim()
+    ? doc.textBetween(safeFrom, safeTo, '\n\n', leafTextFn).trim()
     : '';
 
   const beforeStart = Math.max(0, safeFrom - 2800);
   const afterEnd = Math.min(maxSize, safeTo + 1200);
-  const surroundingBefore = doc.textBetween(beforeStart, safeFrom, '\n\n', ' ').trim();
-  const surroundingAfter = doc.textBetween(safeTo, afterEnd, '\n\n', ' ').trim();
+  const surroundingBefore = doc.textBetween(beforeStart, safeFrom, '\n\n', leafTextFn).trim();
+  const surroundingAfter = doc.textBetween(safeTo, afterEnd, '\n\n', leafTextFn).trim();
 
   const fullText = editor.getText().trim();
   const documentExcerpt =
