@@ -409,3 +409,16 @@
 .noesis-copilot-table-wrap tbody tr:last-child td {
   border-bottom: none;
 }
+
+/* High-contrast text selection inside terracotta Ask Noesis user bubbles */
+.noesis-user-bubble::selection,
+.noesis-user-bubble *::selection {
+  background-color: var(--surface-bg);
+  color: var(--accent-terracotta);
+}
+
+.dark .noesis-user-bubble::selection,
+.dark .noesis-user-bubble *::selection {
+  background-color: var(--text-primary);
+  color: var(--canvas-bg);
+}

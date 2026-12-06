@@ -1487,7 +1487,7 @@ export const EditorAiSheet: React.FC<EditorAiSheetProps> = ({
                   if (isUser) {
                     return (
                       <div key={msg.id} className="flex justify-end">
-                        <div className="max-w-[88%] rounded-2xl rounded-tr-sm px-3.5 py-2.5 bg-[#9A3412] dark:bg-[#EA580C] text-white text-[13px] leading-relaxed shadow-2xs space-y-1">
+                        <div className="noesis-user-bubble max-w-[88%] rounded-2xl rounded-tr-sm px-3.5 py-2.5 bg-[#9A3412] dark:bg-[#EA580C] text-white text-[13px] leading-relaxed shadow-2xs space-y-1">
                           {msg.attachedTitles && msg.attachedTitles.length > 0 && (
                             <div className="flex flex-wrap gap-1 opacity-90">
                               {msg.attachedTitles.map((t, i) => (
