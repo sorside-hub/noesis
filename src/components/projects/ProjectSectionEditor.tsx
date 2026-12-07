@@ -31,7 +31,6 @@ import {
   Link as LinkIcon,
   CheckCircle2,
   Circle,
-  BookOpen,
   ArrowLeft,
   Check,
   FileText,
@@ -41,6 +40,7 @@ import {
   Globe,
   ArrowUpRight,
   Pencil,
+  PanelTop,
   X,
 } from 'lucide-react';
 import {
@@ -68,6 +68,7 @@ interface ProjectSectionEditorProps {
   isMobileSheet?: boolean;
   onDone?: () => void;
   onOpenQuickReference?: () => void;
+  isQuickReferenceOpen?: boolean;
   linkedReferencesCount?: number;
   insertRequest?: { nonce: number; html: string } | null;
   projectTitle?: string;
@@ -84,6 +85,7 @@ export const ProjectSectionEditor: React.FC<ProjectSectionEditorProps> = ({
   isMobileSheet = false,
   onDone,
   onOpenQuickReference,
+  isQuickReferenceOpen = false,
   linkedReferencesCount = 0,
   insertRequest = null,
   projectTitle,
@@ -668,10 +670,11 @@ export const ProjectSectionEditor: React.FC<ProjectSectionEditorProps> = ({
                 onFlushRef.current(projectIdRef.current);
                 onDone();
               }}
-              className="px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#1E1C1A] text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] flex items-center gap-1 shrink-0"
+              aria-label="Kembali"
+              title="Kembali"
+              className="p-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#1E1C1A] text-[#221F1D] dark:text-[#EDE8E1] flex items-center justify-center shrink-0"
             >
-              <ArrowLeft size={13} />
-              <span>Kembali</span>
+              <ArrowLeft size={15} />
             </button>
           )}
 
@@ -688,21 +691,32 @@ export const ProjectSectionEditor: React.FC<ProjectSectionEditorProps> = ({
             <span>{isDone ? 'Selesai' : 'Draf'}</span>
           </button>
 
-          <span className="text-[11px] font-mono text-[#9C9388] dark:text-[#736C62] inline-flex items-center gap-1 truncate">
-            <FileText size={11} />
-            <span>{wordCount.toLocaleString()} kata</span>
-          </span>
+          {!isMobileSheet && (
+            <span className="text-[11px] font-mono text-[#9C9388] dark:text-[#736C62] inline-flex items-center gap-1 truncate">
+              <FileText size={11} />
+              <span>{wordCount.toLocaleString()} kata</span>
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           {onOpenQuickReference && (
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={onOpenQuickReference}
-              className="px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#272422] text-[11px] font-medium text-[#9A3412] dark:text-[#EA580C] flex items-center gap-1"
+              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                isQuickReferenceOpen
+                  ? 'border-[#9A3412] dark:border-[#EA580C] bg-[#9A3412]/10 dark:bg-[#EA580C]/20 text-[#9A3412] dark:text-[#EA580C]'
+                  : 'border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C]'
+              }`}
             >
-              <BookOpen size={12} />
-              <span>Intip Bahan{linkedReferencesCount > 0 ? ` (${linkedReferencesCount})` : ''}</span>
+              <PanelTop size={12} />
+              <span>
+                {isQuickReferenceOpen
+                  ? 'Tutup Bahan'
+                  : `Bahan${linkedReferencesCount > 0 ? ` (${linkedReferencesCount})` : ''}`}
+              </span>
             </button>
           )}
 

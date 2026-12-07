@@ -3361,28 +3361,14 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const cleanSectionTitles = initialSections.map((s) => s.trim()).filter(Boolean);
     const cleanMilestoneTitles = initialMilestones.map((m) => m.trim()).filter(Boolean);
 
-    let sections: ProjectSection[] = [];
-    if (cleanSectionTitles.length > 0) {
-      sections = cleanSectionTitles.map((sTitle, idx) => ({
-        id: `sec-${ts}-${idx}`,
-        title: sTitle,
-        content: '<p></p>',
-        status: 'draft',
-        order: idx,
-        updatedAt: now,
-      }));
-    } else if (cleanMilestoneTitles.length === 0) {
-      sections = [
-        {
-          id: `sec-${ts}-0`,
-          title: 'Draf Utama',
-          content: '<p></p>',
-          status: 'draft',
-          order: 0,
-          updatedAt: now,
-        },
-      ];
-    }
+    const sections: ProjectSection[] = cleanSectionTitles.map((sTitle, idx) => ({
+      id: `sec-${ts}-${idx}`,
+      title: sTitle,
+      content: '<p></p>',
+      status: 'draft',
+      order: idx,
+      updatedAt: now,
+    }));
 
     const milestones = cleanMilestoneTitles.map((mTitle, idx) => ({
       id: `ms-${ts}-${idx}`,

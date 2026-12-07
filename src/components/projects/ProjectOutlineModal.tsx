@@ -374,7 +374,7 @@ export const ProjectOutlineModal: React.FC<ProjectOutlineModalProps> = ({
                       onChange={(e) => setReplaceEmpty(e.target.checked)}
                       className="rounded border-[#D6CEBE] text-[#9A3412] focus:ring-[#9A3412]"
                     />
-                    <span>Gantikan bagian kosong awal ({sections[0]?.title || 'Draf Utama'})</span>
+                    <span>Gantikan bagian kosong awal ({sections[0]?.title || 'Bagian 1'})</span>
                   </label>
                 )}
               </div>

@@ -61,6 +61,9 @@ import {
   PenLine,
   ChevronRight,
   ChevronDown,
+  Maximize2,
+  Minimize2,
+  ArrowRightToLine,
   X,
 } from 'lucide-react';
 
@@ -166,6 +169,8 @@ export const ProjectsPage: React.FC = () => {
     kind: 'note' | 'fragment';
     id: string;
   } | null>(null);
+  const [isDesktopRefPinned, setIsDesktopRefPinned] = useState(false);
+  const [refSearchQuery, setRefSearchQuery] = useState('');
 
   // Active Section in Studio
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
@@ -176,7 +181,9 @@ export const ProjectsPage: React.FC = () => {
     'sections'
   );
   const [isMobileEditorOpen, setIsMobileEditorOpen] = useState(false);
-  const [showMobileQuickRefSheet, setShowMobileQuickRefSheet] = useState(false);
+  const [isMobileSplitRef, setIsMobileSplitRef] = useState(false);
+  const [mobileSplitRatio, setMobileSplitRatio] = useState<'compact' | 'balanced'>('compact');
+  const [confirmDeleteSectionId, setConfirmDeleteSectionId] = useState<string | null>(null);
   const [mobileQuickRefReaderKey, setMobileQuickRefReaderKey] = useState<{
     kind: 'note' | 'fragment';
     id: string;
@@ -224,18 +231,17 @@ export const ProjectsPage: React.FC = () => {
     () => {
       if (activeProjectId) flushProjectSave(activeProjectId);
       setIsMobileEditorOpen(false);
-      setShowMobileQuickRefSheet(false);
+      setIsMobileSplitRef(false);
       setMobileQuickRefReaderKey(null);
     },
     'projects-mobile-editor'
   );
   useBackOverlay(
-    showMobileQuickRefSheet,
+    isMobileSplitRef,
     () => {
-      setShowMobileQuickRefSheet(false);
-      setMobileQuickRefReaderKey(null);
+      setIsMobileSplitRef(false);
     },
-    'projects-mobile-quick-ref'
+    'projects-mobile-split-ref'
   );
 
   const activeProject = useMemo(
@@ -268,11 +274,14 @@ export const ProjectsPage: React.FC = () => {
   useEffect(() => {
     setDesktopLeftTab('sections');
     setDesktopRefReaderKey(null);
+    setIsDesktopRefPinned(false);
+    setRefSearchQuery('');
     setMobileRefReaderKey(null);
     setMobileQuickRefReaderKey(null);
     setAutoEditNoteRequest(null);
-    setShowMobileQuickRefSheet(false);
+    setIsMobileSplitRef(false);
     setIsMobileEditorOpen(false);
+    setConfirmDeleteSectionId(null);
     setNewSectionTitle('');
     setShowStatusMenu(false);
     if (activeProject) {
@@ -282,6 +291,12 @@ export const ProjectsPage: React.FC = () => {
       setActiveSectionId(null);
     }
   }, [activeProjectId]);
+
+  useEffect(() => {
+    if (!confirmDeleteSectionId) return;
+    const timer = setTimeout(() => setConfirmDeleteSectionId(null), 3000);
+    return () => clearTimeout(timer);
+  }, [confirmDeleteSectionId]);
 
   // Keep activeSectionId valid when sections change
   useEffect(() => {
@@ -373,6 +388,36 @@ export const ProjectsPage: React.FC = () => {
   const mobileRefReaderMaterial = resolveMaterial(mobileRefReaderKey);
   const mobileQuickRefMaterial = resolveMaterial(mobileQuickRefReaderKey);
 
+  const allLinkedMaterials = useMemo<ProjectSelectedMaterial[]>(() => {
+    return [
+      ...linkedNotes.map((item) => ({ kind: 'note' as const, item })),
+      ...linkedFragments.map((item) => ({ kind: 'fragment' as const, item })),
+    ];
+  }, [linkedNotes, linkedFragments]);
+
+  const { filteredLinkedNotes, filteredLinkedFragments } = useMemo(() => {
+    const rawQ = refSearchQuery.trim().toLowerCase();
+    if (!rawQ) {
+      return { filteredLinkedNotes: linkedNotes, filteredLinkedFragments: linkedFragments };
+    }
+    const cleanTagQ = rawQ.replace(/^#+/, '');
+    return {
+      filteredLinkedNotes: linkedNotes.filter(
+        (n) =>
+          (n.title || '').toLowerCase().includes(rawQ) ||
+          (n.excerpt || '').toLowerCase().includes(rawQ) ||
+          cleanTextForEmbedding(n.content || '').toLowerCase().includes(rawQ) ||
+          (cleanTagQ && (n.tags || []).some((t) => t.toLowerCase().includes(cleanTagQ)))
+      ),
+      filteredLinkedFragments: linkedFragments.filter(
+        (f) =>
+          (f.title || '').toLowerCase().includes(rawQ) ||
+          (f.content || '').toLowerCase().includes(rawQ) ||
+          (cleanTagQ && (f.tags || []).some((t) => t.toLowerCase().includes(cleanTagQ)))
+      ),
+    };
+  }, [linkedNotes, linkedFragments, refSearchQuery]);
+
   const lastMobileRefReaderMaterialRef = useRef<ProjectSelectedMaterial | null>(null);
   if (mobileRefReaderMaterial) {
     lastMobileRefReaderMaterialRef.current = mobileRefReaderMaterial;
@@ -401,7 +446,7 @@ export const ProjectsPage: React.FC = () => {
   const handleEditMaterialInOrigin = (kind: 'note' | 'fragment', id: string) => {
     if (activeProject) flushProjectSave(activeProject.id);
     setMobileRefReaderKey(null);
-    setShowMobileQuickRefSheet(false);
+    setIsMobileSplitRef(false);
     setMobileQuickRefReaderKey(null);
     if (kind === 'note') {
       setActiveNoteId(id);
@@ -481,9 +526,9 @@ export const ProjectsPage: React.FC = () => {
     const htmlToInsert = buildInsertHtmlFromMaterial(selected);
 
     if (!activeSection) {
-      const newSecId = addProjectSection(activeProject.id, 'Draf Utama', htmlToInsert);
+      const newSecId = addProjectSection(activeProject.id, 'Bagian 1', htmlToInsert);
       if (newSecId) setActiveSectionId(newSecId);
-      showTempNotice(`"${selected.item.title || 'Bahan'}" disisipkan ke Draf Utama.`);
+      showTempNotice(`"${selected.item.title || 'Bahan'}" disisipkan ke Bagian 1.`);
       return;
     }
 
@@ -493,8 +538,6 @@ export const ProjectsPage: React.FC = () => {
 
     if (isEditorMounted) {
       setInsertRequest({ nonce: Date.now(), html: htmlToInsert });
-      setShowMobileQuickRefSheet(false);
-      setMobileQuickRefReaderKey(null);
       showTempNotice(`"${selected.item.title || 'Bahan'}" disisipkan ke "${activeSection.title}".`);
     } else {
       const existing = (activeSection.content || '').trim();
@@ -661,14 +704,9 @@ export const ProjectsPage: React.FC = () => {
                   </button>
 
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[10px] font-mono uppercase text-[#9C9388] dark:text-[#736C62]">
-                        Bagian {idx + 1} · {secWords.toLocaleString()} kata
-                      </span>
-                      {mode === 'mobile' && (
-                        <ChevronRight size={13} className="text-[#9C9388] shrink-0" />
-                      )}
-                    </div>
+                    <span className="text-[10px] font-mono uppercase text-[#9C9388] dark:text-[#736C62] block">
+                      Bagian {idx + 1} · {secWords.toLocaleString()} kata
+                    </span>
                     <h4
                       className={`font-serif text-sm font-medium line-clamp-1 ${
                         isSelected
@@ -708,16 +746,30 @@ export const ProjectsPage: React.FC = () => {
                     >
                       <ArrowDown size={12} />
                     </button>
-                    {sortedSections.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => deleteProjectSection(activeProject.id, sec.id)}
-                        aria-label="Hapus bagian"
-                        className="p-1 rounded text-[#9C9388] hover:text-red-600 dark:hover:text-red-400"
-                      >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!hasText || confirmDeleteSectionId === sec.id) {
+                          setConfirmDeleteSectionId(null);
+                          deleteProjectSection(activeProject.id, sec.id);
+                        } else {
+                          setConfirmDeleteSectionId(sec.id);
+                        }
+                      }}
+                      aria-label={confirmDeleteSectionId === sec.id ? 'Konfirmasi hapus bagian' : 'Hapus bagian'}
+                      title={confirmDeleteSectionId === sec.id ? 'Ketuk lagi untuk menghapus bagian ini' : 'Hapus bagian'}
+                      className={`p-1 rounded transition-colors ${
+                        confirmDeleteSectionId === sec.id
+                          ? 'bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 px-1.5 text-[10px] font-medium'
+                          : 'text-[#9C9388] hover:text-red-600 dark:hover:text-red-400'
+                      }`}
+                    >
+                      {confirmDeleteSectionId === sec.id ? (
+                        <span>Hapus?</span>
+                      ) : (
                         <Trash2 size={12} />
-                      </button>
-                    )}
+                      )}
+                    </button>
                   </div>
                 </div>
               );
@@ -782,69 +834,102 @@ export const ProjectsPage: React.FC = () => {
             )}
           </div>
         ) : (
-          <div className="space-y-1.5">
-            {linkedNotes.map((note) => {
-              const isSynthesis = note.type === 'synthesis';
-              return (
+          <div className="space-y-2">
+            {/* Search References Input */}
+            <div className="relative">
+              <Search
+                size={13}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#9C9388] pointer-events-none"
+              />
+              <input
+                type="text"
+                value={refSearchQuery}
+                onChange={(e) => setRefSearchQuery(e.target.value)}
+                placeholder="Cari bahan berdasarkan judul, isi, atau #tag..."
+                className="w-full text-xs pl-8 pr-7 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] placeholder:text-[#9C9388] focus:outline-none focus:border-[#9A3412] dark:focus:border-[#EA580C]"
+              />
+              {refSearchQuery && (
                 <button
-                  key={note.id}
                   type="button"
-                  onClick={() => onSelectItem('note', note.id)}
-                  className="w-full text-left p-2.5 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E]/60 hover:border-[#9A3412]/60 dark:hover:border-[#EA580C]/60 transition-all flex items-start gap-2.5"
+                  onClick={() => setRefSearchQuery('')}
+                  aria-label="Bersihkan pencarian bahan"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1]"
                 >
-                  <div
-                    className={`mt-0.5 shrink-0 ${
-                      isSynthesis
-                        ? 'text-[#9A3412] dark:text-[#EA580C]'
-                        : 'text-[#6B635B] dark:text-[#A8A196]'
-                    }`}
-                  >
-                    {isSynthesis ? <Sparkles size={14} /> : <BookOpen size={14} />}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <span className="text-[10px] font-mono uppercase text-[#9C9388]">
-                      {isSynthesis ? 'Synthesis' : `Catatan · ${note.type}`}
-                    </span>
-                    <h4 className="font-serif text-sm font-medium text-[#221F1D] dark:text-[#EDE8E1] line-clamp-1">
-                      {note.title || 'Tanpa Judul'}
-                    </h4>
-                    {note.excerpt && (
-                      <p className="text-[11px] text-[#6B635B] dark:text-[#A8A196] line-clamp-1 mt-0.5">
-                        {note.excerpt}
-                      </p>
-                    )}
-                  </div>
-                  <ChevronRight size={14} className="text-[#9C9388] shrink-0 self-center" />
+                  <X size={12} />
                 </button>
-              );
-            })}
+              )}
+            </div>
 
-            {linkedFragments.map((frag) => (
-              <button
-                key={frag.id}
-                type="button"
-                onClick={() => onSelectItem('fragment', frag.id)}
-                className="w-full text-left p-2.5 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E]/60 hover:border-[#9A3412]/60 dark:hover:border-[#EA580C]/60 transition-all flex items-start gap-2.5"
-              >
-                <div className="mt-0.5 shrink-0 text-[#9A3412] dark:text-[#EA580C]">
-                  <Feather size={14} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <span className="text-[10px] font-mono uppercase text-[#9C9388]">
-                    Fragment · {frag.type}
-                  </span>
-                  <h4 className="font-serif text-sm font-medium text-[#221F1D] dark:text-[#EDE8E1] line-clamp-1">
-                    {frag.title || 'Tanpa Judul'}
-                  </h4>
-                  {frag.content && (
-                    <p className="text-[11px] text-[#6B635B] dark:text-[#A8A196] line-clamp-1 mt-0.5">
-                      {frag.content}
-                    </p>
-                  )}
-                </div>
-                <ChevronRight size={14} className="text-[#9C9388] shrink-0 self-center" />
-              </button>
-            ))}
+            {filteredLinkedNotes.length === 0 && filteredLinkedFragments.length === 0 ? (
+              <p className="text-xs text-[#9C9388] text-center py-4">
+                Tidak ada bahan yang cocok dengan &ldquo;{refSearchQuery}&rdquo;.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {filteredLinkedNotes.map((note) => {
+                  const isSynthesis = note.type === 'synthesis';
+                  return (
+                    <button
+                      key={note.id}
+                      type="button"
+                      onClick={() => onSelectItem('note', note.id)}
+                      className="w-full text-left p-2.5 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E]/60 hover:border-[#9A3412]/60 dark:hover:border-[#EA580C]/60 transition-all flex items-start gap-2.5"
+                    >
+                      <div
+                        className={`mt-0.5 shrink-0 ${
+                          isSynthesis
+                            ? 'text-[#9A3412] dark:text-[#EA580C]'
+                            : 'text-[#6B635B] dark:text-[#A8A196]'
+                        }`}
+                      >
+                        {isSynthesis ? <Sparkles size={14} /> : <BookOpen size={14} />}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <span className="text-[10px] font-mono uppercase text-[#9C9388]">
+                          {isSynthesis ? 'Synthesis' : `Catatan · ${note.type}`}
+                        </span>
+                        <h4 className="font-serif text-sm font-medium text-[#221F1D] dark:text-[#EDE8E1] line-clamp-1">
+                          {note.title || 'Tanpa Judul'}
+                        </h4>
+                        {note.excerpt && (
+                          <p className="text-[11px] text-[#6B635B] dark:text-[#A8A196] line-clamp-1 mt-0.5">
+                            {note.excerpt}
+                          </p>
+                        )}
+                      </div>
+                      <ChevronRight size={14} className="text-[#9C9388] shrink-0 self-center" />
+                    </button>
+                  );
+                })}
+
+                {filteredLinkedFragments.map((frag) => (
+                  <button
+                    key={frag.id}
+                    type="button"
+                    onClick={() => onSelectItem('fragment', frag.id)}
+                    className="w-full text-left p-2.5 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E]/60 hover:border-[#9A3412]/60 dark:hover:border-[#EA580C]/60 transition-all flex items-start gap-2.5"
+                  >
+                    <div className="mt-0.5 shrink-0 text-[#9A3412] dark:text-[#EA580C]">
+                      <Feather size={14} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <span className="text-[10px] font-mono uppercase text-[#9C9388]">
+                        Fragment · {frag.type}
+                      </span>
+                      <h4 className="font-serif text-sm font-medium text-[#221F1D] dark:text-[#EDE8E1] line-clamp-1">
+                        {frag.title || 'Tanpa Judul'}
+                      </h4>
+                      {frag.content && (
+                        <p className="text-[11px] text-[#6B635B] dark:text-[#A8A196] line-clamp-1 mt-0.5">
+                          {frag.content}
+                        </p>
+                      )}
+                    </div>
+                    <ChevronRight size={14} className="text-[#9C9388] shrink-0 self-center" />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1044,9 +1129,15 @@ export const ProjectsPage: React.FC = () => {
             />
           </div>
         ) : (
-          <div className="hidden lg:flex flex-1 min-h-0 max-w-7xl w-full mx-auto px-6 lg:px-8 py-4 gap-5">
-            {/* Desktop Left Panel: Susunan vs Referensi (with inline reference reader!) */}
-            <div className="w-[350px] xl:w-[390px] shrink-0 flex flex-col min-h-0 gap-3">
+          <div className="hidden lg:flex flex-1 min-h-0 max-w-7xl w-full mx-auto px-6 lg:px-8 py-4 gap-4 xl:gap-5">
+            {/* Desktop Left Panel: Susunan vs Referensi */}
+            <div
+              className={`${
+                isDesktopRefPinned && desktopRefReaderMaterial
+                  ? 'w-[280px] xl:w-[330px]'
+                  : 'w-[340px] xl:w-[390px]'
+              } shrink-0 flex flex-col min-h-0 gap-3`}
+            >
               <div className="flex items-center p-1 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] shrink-0">
                 <button
                   type="button"
@@ -1098,11 +1189,16 @@ export const ProjectsPage: React.FC = () => {
 
                   {renderSectionsList('desktop')}
                 </div>
-              ) : desktopRefReaderMaterial ? (
+              ) : desktopRefReaderMaterial && !isDesktopRefPinned ? (
                 <div className="flex-1 min-h-0">
                   <ProjectMaterialReader
                     selected={desktopRefReaderMaterial}
                     compact
+                    isPinned={false}
+                    onTogglePin={() => {
+                      setIsDesktopRefPinned(true);
+                      setDesktopLeftTab('sections');
+                    }}
                     onBack={() => setDesktopRefReaderKey(null)}
                     backLabel="Daftar Bahan"
                     onInsertToSection={handleInsertMaterialToActiveSection}
@@ -1128,7 +1224,7 @@ export const ProjectsPage: React.FC = () => {
               )}
             </div>
 
-            {/* Desktop Right Panel: Shared Noesis Tiptap Canvas for Active Section */}
+            {/* Desktop Center Panel: Shared Noesis Tiptap Canvas for Active Section */}
             <div className="flex-1 min-w-0 min-h-0">
               {activeSection ? (
                 <ProjectSectionEditor
@@ -1153,17 +1249,42 @@ export const ProjectsPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      const newId = addProjectSection(activeProject.id, 'Draf Utama');
+                      const newId = addProjectSection(activeProject.id, 'Bagian 1');
                       if (newId) setActiveSectionId(newId);
                     }}
                     className="px-4 py-2 rounded-xl bg-[#9A3412] dark:bg-[#EA580C] text-white text-xs font-medium inline-flex items-center gap-1.5"
                   >
                     <Plus size={14} />
-                    <span>Buat Bagian Draf Utama</span>
+                    <span>Buat Bagian Pertama</span>
                   </button>
                 </div>
               )}
             </div>
+
+            {/* Desktop Right Pinned Reference Column (3-column mode) */}
+            {isDesktopRefPinned && desktopRefReaderMaterial && (
+              <div className="w-[300px] xl:w-[360px] shrink-0 flex flex-col min-h-0">
+                <ProjectMaterialReader
+                  selected={desktopRefReaderMaterial}
+                  compact
+                  isPinned
+                  onTogglePin={() => setIsDesktopRefPinned(false)}
+                  onClose={() => {
+                    setIsDesktopRefPinned(false);
+                    setDesktopRefReaderKey(null);
+                  }}
+                  onInsertToSection={handleInsertMaterialToActiveSection}
+                  onEdit={handleEditMaterialInOrigin}
+                  autoEditNoteRequest={autoEditNoteRequest}
+                  onConsumeAutoEditRequest={() => setAutoEditNoteRequest(null)}
+                  onUnlink={(kind, id) => {
+                    unlinkItemFromProject(activeProject.id, kind, id);
+                    setIsDesktopRefPinned(false);
+                    setDesktopRefReaderKey(null);
+                  }}
+                />
+              </div>
+            )}
           </div>
         )}
 
@@ -1225,7 +1346,7 @@ export const ProjectsPage: React.FC = () => {
                 setActiveView('editor');
               }}
               onAddFirstSection={() => {
-                const newId = addProjectSection(activeProject.id, 'Draf Utama');
+                const newId = addProjectSection(activeProject.id, 'Bagian 1');
                 if (newId) setActiveSectionId(newId);
                 setMobileDetailTab('sections');
                 setIsMobileEditorOpen(true);
@@ -1268,83 +1389,194 @@ export const ProjectsPage: React.FC = () => {
           )}
         </div>
 
-        {/* MOBILE FULLSCREEN SECTION EDITOR SHEET */}
+        {/* MOBILE FULLSCREEN SECTION EDITOR + LIST-FIRST TOP-BOTTOM SPLIT REFERENCE */}
         {isMobileEditorOpen && activeSection && (
           <div className="lg:hidden fixed top-0 left-0 right-0 h-[var(--noesis-vv-height,100dvh)] z-40 bg-[#FAF7F2] dark:bg-[#151413] flex flex-col overflow-hidden">
-            <ProjectSectionEditor
-              projectId={activeProject.id}
-              section={activeSection}
-              onUpdateSection={updateProjectSection}
-              onToggleStatus={toggleProjectSectionStatus}
-              onFlushSave={flushProjectSave}
-              isMobileSheet
-              linkedReferencesCount={totalLinkedCount}
-              onOpenQuickReference={() => setShowMobileQuickRefSheet(true)}
-              onDone={() => {
-                flushProjectSave(activeProject.id);
-                setIsMobileEditorOpen(false);
-              }}
-              insertRequest={insertRequest}
-              projectTitle={activeProject.title}
-              previousSectionSnippet={previousSectionSnippet}
-            />
-          </div>
-        )}
-
-        {/* MOBILE QUICK-PEEK REFERENCE SHEET INSIDE SECTION EDITOR */}
-        <MobileBottomSheet
-          isOpen={showMobileQuickRefSheet}
-          onClose={() => {
-            setShowMobileQuickRefSheet(false);
-            setMobileQuickRefReaderKey(null);
-          }}
-          ariaLabel="Intip Referensi"
-          mobileBreakpoint="lg"
-          desktopVariant="hidden"
-          header={
-            <div className="px-3.5 py-2.5 border-b border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between shrink-0 bg-[#FAF7F2] dark:bg-[#1E1C1A]">
-              <span className="text-xs font-mono uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] truncate">
-                Intip Referensi · {activeSection?.title || 'Bagian'}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMobileQuickRefSheet(false);
-                  setMobileQuickRefReaderKey(null);
-                }}
-                aria-label="Tutup Intip Referensi"
-                className="p-1.5 rounded-lg text-[#6B635B] dark:text-[#A8A196]"
+            {isMobileSplitRef && (
+              <div
+                className={`${
+                  mobileSplitRatio === 'compact'
+                    ? 'h-[40%] min-h-[135px]'
+                    : 'h-[52%] min-h-[180px]'
+                } shrink-0 flex flex-col border-b-2 border-[#D6CEBE] dark:border-[#443E3A] bg-[#F5EFEB] dark:bg-[#1E1C1A] overflow-hidden animate-in slide-in-from-top duration-150`}
               >
-                <X size={16} />
-              </button>
-            </div>
-          }
-        >
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-2 bg-[#FAF7F2] dark:bg-[#151413]">
-            {mobileQuickRefMaterial ? (
-              <ProjectMaterialReader
-                selected={mobileQuickRefMaterial}
-                compact
-                onBack={() => setMobileQuickRefReaderKey(null)}
-                backLabel="Daftar Bahan"
-                onInsertToSection={handleInsertMaterialToActiveSection}
-                onEdit={handleEditMaterialInOrigin}
-                autoEditNoteRequest={autoEditNoteRequest}
-                onConsumeAutoEditRequest={() => setAutoEditNoteRequest(null)}
-              />
-            ) : (
-              <div className="h-full overflow-y-auto overscroll-contain">
-                {renderReferencesList(
-                  (kind, id) => setMobileQuickRefReaderKey({ kind, id }),
-                  true,
-                  true,
-                  false,
-                  'mobile-quick'
-                )}
+                {/* Clean Top Bar: Reading vs Browsing List */}
+                <div className="px-2.5 py-1.5 border-b border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {mobileQuickRefMaterial ? (
+                      <>
+                        {allLinkedMaterials.length > 1 && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setMobileQuickRefReaderKey(null)}
+                            className="px-2 py-1 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#272422] text-[11px] font-medium text-[#221F1D] dark:text-[#EDE8E1] inline-flex items-center gap-1 shrink-0"
+                          >
+                            <ArrowLeft size={11} />
+                            <span>Daftar</span>
+                          </button>
+                        )}
+                        <span className="font-serif text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate">
+                          {mobileQuickRefMaterial.item.title || 'Tanpa Judul'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-[11px] font-mono uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] truncate">
+                          Pilih Bahan ({totalLinkedCount})
+                        </span>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => setShowLinkPicker(true)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-dashed border-[#D6CEBE] dark:border-[#3A3531] text-[10px] font-medium text-[#6B635B] dark:text-[#A8A196] shrink-0"
+                        >
+                          <Plus size={10} />
+                          <span>Tautkan</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() =>
+                        setMobileSplitRatio((prev) =>
+                          prev === 'compact' ? 'balanced' : 'compact'
+                        )
+                      }
+                      aria-label={
+                        mobileSplitRatio === 'compact'
+                          ? 'Perbesar panel bahan'
+                          : 'Ringkaskan panel bahan'
+                      }
+                      className="p-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#272422] text-[#6B635B] dark:text-[#A8A196]"
+                    >
+                      {mobileSplitRatio === 'compact' ? (
+                        <Maximize2 size={12} />
+                      ) : (
+                        <Minimize2 size={12} />
+                      )}
+                    </button>
+
+                    {mobileQuickRefMaterial && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() =>
+                          handleInsertMaterialToActiveSection(mobileQuickRefMaterial)
+                        }
+                        title="Sisipkan isi bahan ini ke editor"
+                        className="px-2 py-1 rounded-lg bg-[#9A3412] dark:bg-[#EA580C] text-white text-[11px] font-medium flex items-center gap-1"
+                      >
+                        <ArrowRightToLine size={11} />
+                        <span>Sisipkan</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setIsMobileSplitRef(false);
+                        setMobileQuickRefReaderKey(null);
+                      }}
+                      aria-label="Tutup panel bahan"
+                      className="p-1.5 rounded-lg text-[#6B635B] dark:text-[#A8A196] hover:bg-[#E8E2D8]/60 dark:hover:bg-[#2F2B28]"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Top Panel Body: Reading Content OR Searchable Vertical List */}
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2.5 py-2 bg-[#FAF7F2]/80 dark:bg-[#151413]/80">
+                  {mobileQuickRefMaterial ? (
+                    <div className="space-y-1.5 px-0.5">
+                      <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#E8E2D8]/60 dark:border-[#2F2B28]/60">
+                        <span className="text-[10px] font-mono uppercase text-[#9C9388]">
+                          {mobileQuickRefMaterial.kind === 'fragment'
+                            ? `Fragment · ${mobileQuickRefMaterial.item.type}`
+                            : `Catatan · ${mobileQuickRefMaterial.item.type}`}
+                        </span>
+                      </div>
+
+                      {mobileQuickRefMaterial.kind === 'note' ? (
+                        mobileQuickRefMaterial.item.content &&
+                        mobileQuickRefMaterial.item.content.replace(/<[^>]*>/g, '').trim().length >
+                          0 ? (
+                          <div
+                            className="tiptap text-[13px] leading-relaxed text-[#221F1D] dark:text-[#EDE8E1]"
+                            dangerouslySetInnerHTML={{
+                              __html: mobileQuickRefMaterial.item.content,
+                            }}
+                          />
+                        ) : (
+                          <p className="text-xs italic text-[#9C9388]">Catatan ini masih kosong.</p>
+                        )
+                      ) : mobileQuickRefMaterial.item.content ? (
+                        <div className="text-[13px] leading-relaxed text-[#221F1D] dark:text-[#EDE8E1] whitespace-pre-wrap">
+                          {mobileQuickRefMaterial.item.content}
+                        </div>
+                      ) : (
+                        <p className="text-xs italic text-[#9C9388]">Fragment ini masih kosong.</p>
+                      )}
+                    </div>
+                  ) : (
+                    renderReferencesList(
+                      (kind, id) => setMobileQuickRefReaderKey({ kind, id }),
+                      true,
+                      false,
+                      false,
+                      'mobile-quick'
+                    )
+                  )}
+                </div>
               </div>
             )}
+
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <ProjectSectionEditor
+                projectId={activeProject.id}
+                section={activeSection}
+                onUpdateSection={updateProjectSection}
+                onToggleStatus={toggleProjectSectionStatus}
+                onFlushSave={flushProjectSave}
+                isMobileSheet
+                linkedReferencesCount={totalLinkedCount}
+                isQuickReferenceOpen={isMobileSplitRef}
+                onOpenQuickReference={() => {
+                  if (isMobileSplitRef) {
+                    setIsMobileSplitRef(false);
+                    setMobileQuickRefReaderKey(null);
+                  } else {
+                    setRefSearchQuery('');
+                    if (allLinkedMaterials.length === 1) {
+                      setMobileQuickRefReaderKey({
+                        kind: allLinkedMaterials[0].kind,
+                        id: allLinkedMaterials[0].item.id,
+                      });
+                    } else {
+                      setMobileQuickRefReaderKey(null);
+                    }
+                    setIsMobileSplitRef(true);
+                  }
+                }}
+                onDone={() => {
+                  flushProjectSave(activeProject.id);
+                  setIsMobileSplitRef(false);
+                  setMobileQuickRefReaderKey(null);
+                  setIsMobileEditorOpen(false);
+                }}
+                insertRequest={insertRequest}
+                projectTitle={activeProject.title}
+                previousSectionSnippet={previousSectionSnippet}
+              />
+            </div>
           </div>
-        </MobileBottomSheet>
+        )}
 
         {/* MOBILE QUICK READER SHEET (from Referensi tab) */}
         <MobileBottomSheet

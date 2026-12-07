@@ -246,7 +246,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
                     className="w-full text-xs px-3 py-2 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412] dark:focus:border-[#EA580C] resize-none"
                   />
                   <p className="text-[11px] text-[#9C9388] mt-1">
-                    Bisa dikosongkan — di dalam Studio kamu juga bisa memakai AI Susun Kerangka.
+                    Kosongkan jika ingin mulai dengan proyek kosong—kamu bisa tambah bagian manual atau pakai AI Kerangka di Studio.
                   </p>
                 </div>
               )}
