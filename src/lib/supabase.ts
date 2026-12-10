@@ -219,6 +219,7 @@ export const toDbNote = (note: Note, embedding?: number[] | null) => {
     updated_at: note.updatedAt || new Date().toISOString(),
     embedded_at: note.embeddedAt || null,
     exclude_from_embed: Boolean(note.excludeFromEmbed),
+    book_meta: note.bookMeta || null,
   };
 
   if (embedding !== undefined) {
@@ -242,6 +243,7 @@ export const fromDbNote = (row: any): Note => {
     type: row.type || 'thought',
     tags: row.tags || [],
     source: row.source || undefined,
+    bookMeta: row.book_meta && typeof row.book_meta === 'object' ? row.book_meta : undefined,
     favorite: Boolean(row.favorite),
     archived: Boolean(row.archived),
     relatedNoteIds: row.related_note_ids || [],
@@ -328,11 +330,18 @@ export const upsertNoteToSupabase = async (
     if (userId) dbRow.user_id = userId;
     const { error } = await client.from('notes').upsert(dbRow, { onConflict: 'id' });
     if (error) {
-      if (error.message?.toLowerCase().includes('exclude_from_embed')) {
-        const { exclude_from_embed: _ignored, ...legacyRow } = dbRow;
+      const msg = error.message?.toLowerCase() || '';
+      if (msg.includes('exclude_from_embed') || msg.includes('book_meta')) {
+        const legacyRow = { ...dbRow };
+        if (msg.includes('exclude_from_embed')) delete legacyRow.exclude_from_embed;
+        if (msg.includes('book_meta')) delete legacyRow.book_meta;
         const retry = await client.from('notes').upsert(legacyRow, { onConflict: 'id' });
         if (!retry.error) return true;
-        console.warn('Supabase upsertNote fallback error:', retry.error.message);
+        // Fallback stripping both newer optional columns if schema has neither
+        const { exclude_from_embed: _ignoredEmbed, book_meta: _ignoredBook, ...minimalRow } = dbRow;
+        const retryBoth = await client.from('notes').upsert(minimalRow, { onConflict: 'id' });
+        if (!retryBoth.error) return true;
+        console.warn('Supabase upsertNote fallback error:', retryBoth.error.message);
         return false;
       }
       console.warn('Supabase upsertNote error:', error.message);

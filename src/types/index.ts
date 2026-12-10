@@ -35,6 +35,15 @@ export type NoteType = ManualNoteType | 'synthesis';
 
 export type StreamFilter = 'all' | 'favorites' | 'archived';
 
+export type BookReadStatus = 'want' | 'reading' | 'finished';
+
+export interface BookMeta {
+  bookTitle?: string;
+  author?: string;
+  coverUrl?: string;
+  readStatus?: BookReadStatus;
+}
+
 export interface Note {
   id: string;
   title: string;
@@ -43,6 +52,7 @@ export interface Note {
   type: NoteType;
   tags: string[];
   source?: string;
+  bookMeta?: BookMeta;
   favorite: boolean;
   archived: boolean;
   relatedNoteIds: string[];

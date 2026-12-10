@@ -106,6 +106,7 @@ export type DiscoverTab = 'synthesis' | 'connections' | 'clusters';
 export interface LibraryViewPrefs {
   search: string;
   selectedType: string;
+  referenceScope: 'all' | 'books';
   selectedTag: string | null;
   viewLayout: 'grid' | 'list';
   sortBy: 'updated' | 'created' | 'alpha';
@@ -182,7 +183,7 @@ interface NoesisContextType {
   // Notes
   notes: Note[];
   activeNote: Note | undefined;
-  createNote: (type?: ManualNoteType, options?: { openInEditor?: boolean }) => string;
+  createNote: (type?: ManualNoteType, options?: { openInEditor?: boolean; bookMeta?: Note['bookMeta'] }) => string;
   createNoteFromCopilot: (data: {
     title: string;
     content: string;
@@ -435,6 +436,7 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const [libraryViewPrefs, setLibraryViewPrefs] = useState<LibraryViewPrefs>({
     search: '',
     selectedType: 'all',
+    referenceScope: 'all',
     selectedTag: null,
     viewLayout: 'grid',
     sortBy: 'updated',
@@ -1185,6 +1187,7 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     setLibraryViewPrefs({
       search: '',
       selectedType: 'all',
+      referenceScope: 'all',
       selectedTag: null,
       viewLayout: 'grid',
       sortBy: 'updated',
@@ -2007,7 +2010,10 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   // Handlers
   const toggleSidebar = () => setIsSidebarCollapsed((prev) => !prev);
 
-  const createNote = (type?: ManualNoteType, options?: { openInEditor?: boolean }): string => {
+  const createNote = (
+    type?: ManualNoteType,
+    options?: { openInEditor?: boolean; bookMeta?: Note['bookMeta'] }
+  ): string => {
     const now = new Date().toISOString();
     const newNote: Note = {
       id: `note-${Date.now()}`,
@@ -2016,6 +2022,7 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       excerpt: '',
       type: type || 'thought',
       tags: [],
+      ...(options?.bookMeta ? { bookMeta: options.bookMeta } : {}),
       favorite: false,
       archived: false,
       relatedNoteIds: [],
@@ -2160,6 +2167,7 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       'content' in updates ||
       'tags' in updates ||
       'source' in updates ||
+      'bookMeta' in updates ||
       'type' in updates;
     if (isContentEdit) {
       if (updatedObj.excludeFromEmbed) {
@@ -2291,8 +2299,13 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   const isNoteEffectivelyEmpty = (note: Note): boolean => {
     const hasTitle = Boolean(note.title && note.title.trim().length > 0);
+    const hasBookInfo = Boolean(
+      note.bookMeta?.bookTitle?.trim() ||
+        note.bookMeta?.author?.trim() ||
+        note.bookMeta?.coverUrl?.trim()
+    );
     const plainText = (note.content || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim();
-    return !hasTitle && plainText.length === 0;
+    return !hasTitle && !hasBookInfo && plainText.length === 0;
   };
 
   const discardNoteIfEmpty = (id: string): boolean => {

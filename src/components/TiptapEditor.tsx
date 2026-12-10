@@ -57,6 +57,7 @@ import {
   MAX_AI_TAGS_PER_ITEM,
 } from '../lib/discoverAi';
 import { TagSuggestionsPanel } from './TagSuggestionsPanel';
+import { BookMetadataPanel } from './BookMetadataPanel';
 import { WikilinkMenu, WikilinkCandidate } from './WikilinkMenu';
 import {
   WikilinkTriggerMatch,
@@ -1123,7 +1124,12 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
               )}`}
             >
               {activeNote.type === 'synthesis' && <Sparkles size={10} />}
-              <span>{activeNote.type || 'thought'}</span>
+              {activeNote.type === 'reference' && activeNote.bookMeta && <BookOpen size={10} />}
+              <span>
+                {activeNote.type === 'reference' && activeNote.bookMeta
+                  ? 'reference · buku'
+                  : activeNote.type || 'thought'}
+              </span>
             </span>
           </div>
 
@@ -1992,20 +1998,31 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   )}
                 </div>
 
-                {/* 2. Source / Provenance */}
-                <div>
-                  <label className="block text-[11px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62] mb-1.5">
-                    Source
-                  </label>
-                  <input
-                    type="text"
-                    value={sourceInput}
-                    onChange={(e) => setSourceInput(e.target.value)}
-                    onBlur={handleSaveSource}
-                    placeholder="e.g. Seneca, Epistulae Morales or Book URL"
-                    className="w-full text-xs px-3 py-2 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
+                {/* 2. Source / Provenance (or Book Info for Reference) */}
+                {activeNote.type === 'reference' ? (
+                  <BookMetadataPanel
+                    note={activeNote}
+                    sourceInput={sourceInput}
+                    onChangeSourceInput={setSourceInput}
+                    onSaveSource={handleSaveSource}
+                    onUpdateNote={(updates) => updateNote(activeNote.id, updates)}
+                    onSyncNoteTitle={(newTitle) => setTitle(newTitle)}
                   />
-                </div>
+                ) : (
+                  <div>
+                    <label className="block text-[11px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62] mb-1.5">
+                      Source
+                    </label>
+                    <input
+                      type="text"
+                      value={sourceInput}
+                      onChange={(e) => setSourceInput(e.target.value)}
+                      onBlur={handleSaveSource}
+                      placeholder="e.g. Seneca, Epistulae Morales or Book URL"
+                      className="w-full text-xs px-3 py-2 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412]"
+                    />
+                  </div>
+                )}
 
                 {/* 3. Tags Manager */}
                 <div>
@@ -2566,20 +2583,31 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                     )}
                   </div>
 
-                  {/* 2. Source */}
-                  <div>
-                    <label className="block text-[11px] font-mono uppercase tracking-wider text-[#9C9388] mb-1.5">
-                      Source
-                    </label>
-                    <input
-                      type="text"
-                      value={sourceInput}
-                      onChange={(e) => setSourceInput(e.target.value)}
-                      onBlur={handleSaveSource}
-                      placeholder="Author, title, or citation"
-                      className="w-full text-xs px-3 py-2 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1]"
+                  {/* 2. Source (or Book Info for Reference) */}
+                  {activeNote.type === 'reference' ? (
+                    <BookMetadataPanel
+                      note={activeNote}
+                      sourceInput={sourceInput}
+                      onChangeSourceInput={setSourceInput}
+                      onSaveSource={handleSaveSource}
+                      onUpdateNote={(updates) => updateNote(activeNote.id, updates)}
+                      onSyncNoteTitle={(newTitle) => setTitle(newTitle)}
                     />
-                  </div>
+                  ) : (
+                    <div>
+                      <label className="block text-[11px] font-mono uppercase tracking-wider text-[#9C9388] mb-1.5">
+                        Source
+                      </label>
+                      <input
+                        type="text"
+                        value={sourceInput}
+                        onChange={(e) => setSourceInput(e.target.value)}
+                        onBlur={handleSaveSource}
+                        placeholder="Author, title, or citation"
+                        className="w-full text-xs px-3 py-2 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1]"
+                      />
+                    </div>
+                  )}
 
                   {/* 3. Tags */}
                   <div>

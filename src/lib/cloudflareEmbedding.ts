@@ -1,5 +1,5 @@
 // Cloudflare Workers AI 'bge-m3' (1024-dimension) Embedding Service
-import { Note, Fragment } from '../types';
+import { BookMeta, Note, Fragment } from '../types';
 import { isSupabaseConfigured, upsertNoteToSupabase, upsertFragmentToSupabase } from './supabase';
 
 export const getCloudflareAccountId = (): string => {
@@ -127,10 +127,17 @@ export const buildEmbeddingPayload = (item: {
   content?: string;
   tags?: string[];
   source?: string;
+  bookMeta?: BookMeta;
 }): string => {
   const parts: string[] = [];
   if (item.title?.trim()) {
     parts.push(item.title.trim());
+  }
+  if (item.bookMeta?.bookTitle?.trim()) {
+    parts.push(`Buku: ${item.bookMeta.bookTitle.trim()}`);
+  }
+  if (item.bookMeta?.author?.trim()) {
+    parts.push(`Penulis: ${item.bookMeta.author.trim()}`);
   }
   const cleanedContent = cleanTextForEmbedding(item.content || '');
   if (cleanedContent) {
@@ -155,6 +162,7 @@ export const embedAndSyncNote = async (note: Note): Promise<boolean> => {
     content: note.content,
     tags: note.tags,
     source: note.source,
+    bookMeta: note.bookMeta,
   });
   const vector = await generateBgeM3Embedding(textToEmbed);
 

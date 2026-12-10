@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useNoesis } from '../context/NoesisContext';
-import { ManualNoteType, NoteType } from '../types';
+import { BookReadStatus, ManualNoteType, NoteType } from '../types';
 import {
   BookOpen,
   Search,
@@ -24,6 +25,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { DeleteConfirmModal } from '../components/DeleteConfirmModal';
+import { BookCoverThumb } from '../components/BookCoverThumb';
 import { useBackOverlay } from '../hooks/useBackOverlay';
 import { useScrollRestoration } from '../hooks/useScrollRestoration';
 
@@ -48,6 +50,7 @@ export const LibraryPage: React.FC = () => {
   const {
     search,
     selectedType,
+    referenceScope = 'all',
     selectedTag,
     viewLayout,
     sortBy,
@@ -59,6 +62,8 @@ export const LibraryPage: React.FC = () => {
     setLibraryViewPrefs((prev) => ({ ...prev, search: val }));
   const setSelectedType = (val: string) =>
     setLibraryViewPrefs((prev) => ({ ...prev, selectedType: val }));
+  const setReferenceScope = (val: 'all' | 'books') =>
+    setLibraryViewPrefs((prev) => ({ ...prev, referenceScope: val }));
   const setSelectedTag = (val: string | null) =>
     setLibraryViewPrefs((prev) => ({ ...prev, selectedTag: val }));
   const setViewLayout = (val: 'grid' | 'list') =>
@@ -79,10 +84,15 @@ export const LibraryPage: React.FC = () => {
   const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState(false);
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
   const [noteIdToDelete, setNoteIdToDelete] = useState<string | null>(null);
+  const [actionNoteId, setActionNoteId] = useState<string | null>(null);
   const mobileSearchRef = useRef<HTMLDivElement>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pressStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickNoteIdRef = useRef<string | null>(null);
 
   useBackOverlay(Boolean(noteIdToDelete), () => setNoteIdToDelete(null), 'library-delete-modal');
+  useBackOverlay(Boolean(actionNoteId), () => setActionNoteId(null), 'library-card-action-menu');
   useBackOverlay(isFilterDropdownOpen, () => setIsFilterDropdownOpen(false), 'library-filter-dropdown');
   useBackOverlay(
     isMobileSearchOpen,
@@ -98,6 +108,12 @@ export const LibraryPage: React.FC = () => {
       mobileSearchInputRef.current?.focus();
     }
   }, [isMobileSearchOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    };
+  }, []);
 
   // Close mobile search box when input is empty and user clicks outside
   useEffect(() => {
@@ -181,6 +197,11 @@ export const LibraryPage: React.FC = () => {
         return false;
       }
 
+      // Reference sub-scope filter (Bookshelf mode)
+      if (selectedType === 'reference' && referenceScope === 'books' && !n.bookMeta) {
+        return false;
+      }
+
       // Tag filter
       if (selectedTag && !n.tags?.includes(selectedTag)) {
         return false;
@@ -191,7 +212,7 @@ export const LibraryPage: React.FC = () => {
         return semanticMatches.has(n.id);
       }
 
-      // Standard search query (title, content, tags, source)
+      // Standard search query (title, content, tags, source, book metadata)
       if (search.trim()) {
         const q = search.toLowerCase();
         const tagQ = q.replace(/^#+/, '').trim();
@@ -199,11 +220,21 @@ export const LibraryPage: React.FC = () => {
         const matchContent = n.content?.toLowerCase().includes(q);
         const matchExcerpt = n.excerpt?.toLowerCase().includes(q);
         const matchSource = n.source?.toLowerCase().includes(q);
+        const matchBookTitle = n.bookMeta?.bookTitle?.toLowerCase().includes(q);
+        const matchBookAuthor = n.bookMeta?.author?.toLowerCase().includes(q);
         const matchTags = n.tags?.some((t) => {
           const lt = t.toLowerCase();
           return lt.includes(q) || (tagQ.length > 0 && lt.includes(tagQ));
         });
-        if (!matchTitle && !matchContent && !matchExcerpt && !matchSource && !matchTags) {
+        if (
+          !matchTitle &&
+          !matchContent &&
+          !matchExcerpt &&
+          !matchSource &&
+          !matchBookTitle &&
+          !matchBookAuthor &&
+          !matchTags
+        ) {
           return false;
         }
       }
@@ -233,14 +264,101 @@ export const LibraryPage: React.FC = () => {
     }
 
     return result;
-  }, [notes, showArchivedOnly, showFavoritesOnly, selectedType, selectedTag, search, sortBy, isSemanticSearch, semanticMatches]);
+  }, [notes, showArchivedOnly, showFavoritesOnly, selectedType, referenceScope, selectedTag, search, sortBy, isSemanticSearch, semanticMatches]);
+
+  const bookNotesCount = useMemo(() => {
+    return notes.filter((n) => {
+      if (showArchivedOnly ? !n.archived : n.archived) return false;
+      if (showFavoritesOnly && !n.favorite) return false;
+      return n.type === 'reference' && Boolean(n.bookMeta);
+    }).length;
+  }, [notes, showArchivedOnly, showFavoritesOnly]);
+
+  const isBookshelfView = selectedType === 'reference' && referenceScope === 'books';
 
   const handleOpenNote = (id: string) => {
     setActiveNoteId(id);
     setActiveView('editor');
   };
 
+  const cancelCardLongPress = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    pressStartPosRef.current = null;
+  };
+
+  const startCardLongPress = (noteId: string, e: React.PointerEvent) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    cancelCardLongPress();
+    pressStartPosRef.current = { x: e.clientX, y: e.clientY };
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
+      pressStartPosRef.current = null;
+      suppressClickNoteIdRef.current = noteId;
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(18);
+        } catch {
+          // ignore vibrate restrictions
+        }
+      }
+      setActionNoteId(noteId);
+    }, 420);
+  };
+
+  const handleCardPointerMove = (e: React.PointerEvent) => {
+    if (!pressStartPosRef.current || !longPressTimerRef.current) return;
+    const dx = Math.abs(e.clientX - pressStartPosRef.current.x);
+    const dy = Math.abs(e.clientY - pressStartPosRef.current.y);
+    if (dx > 8 || dy > 8) {
+      cancelCardLongPress();
+    }
+  };
+
+  const handleCardClick = (noteId: string) => {
+    if (suppressClickNoteIdRef.current === noteId) {
+      suppressClickNoteIdRef.current = null;
+      return;
+    }
+    handleOpenNote(noteId);
+  };
+
+  const extractCardPreviewText = (content?: string, fallbackExcerpt?: string): string => {
+    if (content) {
+      const text = content
+        .replace(/<\/(p|div|h[1-6]|li|blockquote|pre)>/gi, '\n')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'")
+        .replace(/[ \t]+/g, ' ')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .join('\n');
+      if (text.length > 0) return text;
+    }
+    return fallbackExcerpt?.trim() || 'No additional content';
+  };
+
+  const actionNote = useMemo(
+    () => notes.find((n) => n.id === actionNoteId) || null,
+    [notes, actionNoteId]
+  );
+
   const handleCreateNew = () => {
+    if (isBookshelfView) {
+      const newId = createNote('reference', { bookMeta: { readStatus: 'reading' } });
+      setActiveNoteId(newId);
+      setActiveView('editor');
+      return;
+    }
     const manualType: ManualNoteType =
       selectedType === 'thought' || selectedType === 'reference' || selectedType === 'idea'
         ? selectedType
@@ -248,6 +366,18 @@ export const LibraryPage: React.FC = () => {
     const newId = createNote(manualType);
     setActiveNoteId(newId);
     setActiveView('editor');
+  };
+
+  const getReadStatusInfo = (status?: BookReadStatus) => {
+    switch (status) {
+      case 'want':
+        return { label: 'Ingin Baca', className: 'text-[#6B635B] dark:text-[#A8A196]' };
+      case 'finished':
+        return { label: 'Selesai', className: 'text-emerald-700 dark:text-emerald-400' };
+      case 'reading':
+      default:
+        return { label: 'Dibaca', className: 'text-[#9A3412] dark:text-[#EA580C]' };
+    }
   };
 
   const getTypeStyle = (type: NoteType) => {
@@ -319,8 +449,8 @@ export const LibraryPage: React.FC = () => {
             onClick={handleCreateNew}
             className="hidden md:flex px-4 py-2.5 rounded-xl bg-[#9A3412] dark:bg-[#EA580C] text-white text-xs font-medium hover:bg-[#78280E] dark:hover:bg-[#C2410C] transition-colors shadow-xs items-center gap-2 shrink-0"
           >
-            <Feather size={15} />
-            <span>New Note</span>
+            {isBookshelfView ? <BookOpen size={15} /> : <Feather size={15} />}
+            <span>{isBookshelfView ? 'Tambah Buku' : 'New Note'}</span>
           </button>
         </div>
 
@@ -457,6 +587,38 @@ export const LibraryPage: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* Reference Sub-Scope (All References vs Bookshelf) */}
+            {selectedType === 'reference' && (
+              <div className="flex items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28]">
+                  <button
+                    type="button"
+                    onClick={() => setReferenceScope('all')}
+                    className={`px-3 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                      referenceScope === 'all'
+                        ? 'bg-white dark:bg-[#272422] text-[#221F1D] dark:text-[#EDE8E1] shadow-xs'
+                        : 'text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1]'
+                    }`}
+                  >
+                    Semua Referensi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReferenceScope('books')}
+                    className={`px-3 py-1 text-xs font-medium rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+                      referenceScope === 'books'
+                        ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-xs'
+                        : 'text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1]'
+                    }`}
+                  >
+                    <BookOpen size={12} />
+                    <span>Rak Buku</span>
+                    <span className="font-mono tabular-nums text-[11px] opacity-75">{bookNotesCount}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Mobile Search & Controls Layout (md:hidden) */}
@@ -493,6 +655,47 @@ export const LibraryPage: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* Row 1.5: Mobile Reference Sub-Scope (All vs Rak Buku) */}
+            {selectedType === 'reference' && (
+              <div className="flex items-center justify-center gap-2">
+                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28]">
+                  <button
+                    type="button"
+                    onClick={() => setReferenceScope('all')}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-lg transition-colors whitespace-nowrap ${
+                      referenceScope === 'all'
+                        ? 'bg-white dark:bg-[#272422] text-[#221F1D] dark:text-[#EDE8E1] shadow-xs'
+                        : 'text-[#6B635B] dark:text-[#A8A196]'
+                    }`}
+                  >
+                    Semua
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReferenceScope('books')}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-lg transition-colors flex items-center gap-1 whitespace-nowrap ${
+                      referenceScope === 'books'
+                        ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-xs'
+                        : 'text-[#6B635B] dark:text-[#A8A196]'
+                    }`}
+                  >
+                    <BookOpen size={11} />
+                    <span>Rak Buku ({bookNotesCount})</span>
+                  </button>
+                </div>
+                {isBookshelfView && (
+                  <button
+                    type="button"
+                    onClick={handleCreateNew}
+                    className="px-2.5 py-1 rounded-xl bg-[#9A3412] dark:bg-[#EA580C] text-white text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shadow-xs active:scale-95 transition-transform"
+                  >
+                    <Plus size={12} />
+                    <span>Buku</span>
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Row 2: Full-Width Search Input (when open) OR [Search Trigger] + [Grid|List] + [Fixed Filter/Sort] */}
             {isMobileSearchOpen || search ? (
@@ -730,6 +933,30 @@ export const LibraryPage: React.FC = () => {
                   <span>Tulis Catatan Pertama</span>
                 </button>
               </>
+            ) : isBookshelfView && !search.trim() && !showFavoritesOnly && !showArchivedOnly ? (
+              <>
+                <h3 className="font-serif text-xl font-medium text-[#221F1D] dark:text-[#EDE8E1]">
+                  Rak Buku Masih Kosong
+                </h3>
+                <p className="text-xs text-[#6B635B] dark:text-[#A8A196] mt-1 max-w-sm leading-relaxed">
+                  Catat ringkasan, poin penting, dan pendapatmu tentang buku yang kamu baca di sini.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+                  <button
+                    onClick={() => setReferenceScope('all')}
+                    className="px-3.5 py-1.5 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] text-xs font-medium text-[#6B635B] dark:text-[#A8A196] hover:bg-[#FAF7F2] dark:hover:bg-[#272422] transition-colors"
+                  >
+                    Semua Referensi
+                  </button>
+                  <button
+                    onClick={handleCreateNew}
+                    className="px-4 py-1.5 rounded-xl bg-[#9A3412] dark:bg-[#EA580C] text-white text-xs font-medium hover:bg-[#78280E] dark:hover:bg-[#C2410C] transition-colors flex items-center gap-1.5"
+                  >
+                    <BookOpen size={13} />
+                    <span>Tambah Catatan Buku</span>
+                  </button>
+                </div>
+              </>
             ) : (
               <>
                 <h3 className="font-serif text-xl font-medium text-[#221F1D] dark:text-[#EDE8E1]">
@@ -743,6 +970,7 @@ export const LibraryPage: React.FC = () => {
                     onClick={() => {
                       setSearch('');
                       setSelectedType('all');
+                      setReferenceScope('all');
                       setShowFavoritesOnly(false);
                       setShowArchivedOnly(false);
                     }}
@@ -762,17 +990,97 @@ export const LibraryPage: React.FC = () => {
             )}
           </div>
         ) : viewLayout === 'grid' ? (
-          /* Grid Mode: 2 columns on mobile, 3 columns on tablet/desktop (Identical to CapturePage) */
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-2 sm:gap-4 lg:gap-5">
-            {filteredNotes.map((note) => (
-              <div
-                key={note.id}
-                onClick={() => handleOpenNote(note.id)}
-                className="p-2.5 sm:p-4 md:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] hover:border-[#D6CEBE] dark:hover:border-[#443E3A] cursor-pointer flex flex-col justify-between transition-all shadow-xs group"
-              >
-                <div>
-                  {/* Card Header (Category, Similarity Badge & Date unboxed) */}
-                  <div className="flex items-center justify-between text-[10px] sm:text-xs font-mono text-[#9C9388] dark:text-[#736C62] mb-1.5 sm:mb-2.5 gap-1">
+          /* Unified Portrait Grid Mode (2 cols mobile, 3 cols tablet, 4 cols desktop — uniform 3:4 cards) */
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4 lg:gap-5">
+            {filteredNotes.map((note) => {
+              const isBookNote = note.type === 'reference' && Boolean(note.bookMeta);
+              if (isBookNote) {
+                const displayTitle =
+                  note.title && note.title !== 'Untitled Note'
+                    ? note.title
+                    : note.bookMeta?.bookTitle || 'Buku Tanpa Judul';
+                return (
+                  <div
+                    key={note.id}
+                    onPointerDown={(e) => startCardLongPress(note.id, e)}
+                    onPointerMove={handleCardPointerMove}
+                    onPointerUp={cancelCardLongPress}
+                    onPointerCancel={cancelCardLongPress}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      cancelCardLongPress();
+                      setActionNoteId(note.id);
+                    }}
+                    onClick={() => handleCardClick(note.id)}
+                    className="p-2 sm:p-2.5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] hover:border-[#D6CEBE] dark:hover:border-[#443E3A] cursor-pointer flex flex-col aspect-[3/4] overflow-hidden transition-all shadow-xs group select-none [-webkit-touch-callout:none]"
+                  >
+                    <div className="relative flex-1 min-h-0">
+                      <BookCoverThumb
+                        coverUrl={note.bookMeta?.coverUrl}
+                        title={displayTitle}
+                        author={note.bookMeta?.author}
+                        size="fill"
+                        className="group-hover:shadow-sm transition-shadow"
+                      />
+
+                      {isSemanticSearch && search.trim() && semanticMatches.has(note.id) && (
+                        <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-mono font-medium bg-[#FAF7F2]/90 dark:bg-[#1E1C1A]/90 backdrop-blur-xs text-[#9A3412] dark:text-[#EA580C] border border-[#9A3412]/30 shadow-xs">
+                          <Sparkles size={9} />
+                          {Math.round((semanticMatches.get(note.id) || 0) * 100)}%
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="pt-2 sm:pt-2.5 px-0.5 shrink-0 flex items-start justify-between gap-1">
+                      <h3 className="font-serif text-xs sm:text-sm font-medium text-[#221F1D] dark:text-[#EDE8E1] tracking-tight group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors line-clamp-2 leading-snug flex-1 min-w-0">
+                        {displayTitle}
+                      </h3>
+                      <div className="flex items-center gap-0.5 shrink-0 mt-0.5">
+                        {note.favorite && (
+                          <Star
+                            size={12}
+                            fill="currentColor"
+                            className="text-[#B45309] dark:text-[#F59E0B] shrink-0"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActionNoteId(note.id);
+                          }}
+                          aria-label="Opsi buku"
+                          title="Opsi buku"
+                          className="hidden sm:inline-flex p-0.5 rounded-md text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#FAF7F2] dark:hover:bg-[#272422] opacity-0 group-hover:opacity-100 transition-opacity"
+                        >
+                          <MoreVertical size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              const fullPreviewText = extractCardPreviewText(note.content, note.excerpt);
+
+              return (
+                <div
+                  key={note.id}
+                  onPointerDown={(e) => startCardLongPress(note.id, e)}
+                  onPointerMove={handleCardPointerMove}
+                  onPointerUp={cancelCardLongPress}
+                  onPointerCancel={cancelCardLongPress}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    cancelCardLongPress();
+                    setActionNoteId(note.id);
+                  }}
+                  onClick={() => handleCardClick(note.id)}
+                  className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] hover:border-[#D6CEBE] dark:hover:border-[#443E3A] cursor-pointer flex flex-col aspect-[3/4] overflow-hidden transition-all shadow-xs group select-none [-webkit-touch-callout:none]"
+                >
+                  {/* Card Header: Type badge left, Favorite Star + Date (+ Desktop hover menu) right */}
+                  <div className="flex items-center justify-between text-[10px] sm:text-xs font-mono text-[#9C9388] dark:text-[#736C62] mb-1.5 sm:mb-2 gap-1 shrink-0">
                     <div className="flex items-center gap-1.5 min-w-0 truncate">
                       <span
                         className={`inline-flex items-center gap-1 uppercase tracking-wider font-semibold text-[10px] sm:text-[11px] shrink-0 ${
@@ -795,154 +1103,322 @@ export const LibraryPage: React.FC = () => {
                         </span>
                       )}
                     </div>
-                    <span className="truncate shrink-0">{formatDate(note.updatedAt)}</span>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {note.favorite && (
+                        <Star
+                          size={11}
+                          fill="currentColor"
+                          className="text-[#B45309] dark:text-[#F59E0B] shrink-0"
+                        />
+                      )}
+                      <span className="truncate">{formatDate(note.updatedAt)}</span>
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActionNoteId(note.id);
+                        }}
+                        aria-label="Opsi catatan"
+                        title="Opsi catatan"
+                        className="hidden sm:inline-flex p-0.5 rounded-md text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#FAF7F2] dark:hover:bg-[#272422] opacity-0 group-hover:opacity-100 transition-opacity"
+                      >
+                        <MoreVertical size={13} />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Title */}
-                  <h3 className="font-serif text-sm sm:text-base md:text-lg font-medium text-[#221F1D] dark:text-[#EDE8E1] tracking-tight group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors line-clamp-2 leading-snug">
+                  <h3 className="font-serif text-sm sm:text-base font-medium text-[#221F1D] dark:text-[#EDE8E1] tracking-tight group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors line-clamp-2 leading-snug shrink-0">
                     {note.title || 'Untitled Note'}
                   </h3>
 
-                  {/* Excerpt */}
-                  <p className="text-[11px] sm:text-xs text-[#6B635B] dark:text-[#A8A196] mt-1 sm:mt-2 leading-relaxed line-clamp-3 sm:line-clamp-4">
-                    {note.excerpt || 'No additional content'}
-                  </p>
-                </div>
-
-                {/* Footer (Tags & Actions) */}
-                <div className="mt-2.5 sm:mt-5 pt-1.5 sm:pt-3 border-t border-[#E8E2D8]/70 dark:border-[#2F2B28]/70 flex items-center justify-between text-[10px] sm:text-[11px] font-mono text-[#9C9388]">
-                  <div className="flex items-center gap-1 text-[10px] sm:text-[11px] text-[#9C9388] font-mono truncate pr-1">
-                    {note.tags && note.tags.length > 0 && (
-                      <>
-                        <span className="sm:hidden truncate">#{note.tags[0]}</span>
-                        <span className="hidden sm:inline-flex items-center gap-1 truncate">
-                          {note.tags.map((t, idx) => (
-                            <span key={t} className="truncate">
-                              #{t}
-                              {idx < note.tags.length - 1 ? ' · ' : ''}
-                            </span>
-                          ))}
-                        </span>
-                      </>
-                    )}
-                  </div>
-
-                  <div
-                    className="flex items-center gap-0.5 sm:gap-1 shrink-0"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      onClick={() => toggleFavoriteNote(note.id)}
-                      className={`p-1 sm:p-1.5 rounded-lg transition-colors ${
-                        note.favorite
-                          ? 'text-[#B45309] dark:text-[#F59E0B]'
-                          : 'text-[#9C9388] hover:text-[#221F1D]'
-                      }`}
-                      title={note.favorite ? 'Favorited' : 'Add to Favorites'}
-                    >
-                      <Star
-                        size={13}
-                        className="sm:w-3.5 sm:h-3.5"
-                        fill={note.favorite ? 'currentColor' : 'none'}
-                      />
-                    </button>
-                    <button
-                      onClick={() => setNoteIdToDelete(note.id)}
-                      className="p-1 sm:p-1.5 rounded-lg text-[#9C9388] hover:text-red-600 transition-colors opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-                      title="Delete Note"
-                    >
-                      <Trash2 size={13} className="sm:w-3.5 sm:h-3.5" />
-                    </button>
+                  {/* Full-Height Content Preview with soft bottom fade */}
+                  <div className="relative flex-1 min-h-0 mt-1.5 sm:mt-2 overflow-hidden">
+                    <p className="text-[11px] sm:text-xs text-[#6B635B] dark:text-[#A8A196] leading-relaxed whitespace-pre-line break-words">
+                      {fullPreviewText}
+                    </p>
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-white dark:from-[#1E1C1A] to-transparent"
+                    />
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
+          </div>
+        ) : isBookshelfView ? (
+          /* Bookshelf List Mode */
+          <div className="space-y-2.5 sm:space-y-3">
+            {filteredNotes.map((note) => {
+              const statusInfo = getReadStatusInfo(note.bookMeta?.readStatus);
+              const displayTitle = note.bookMeta?.bookTitle || note.title || 'Buku Tanpa Judul';
+              return (
+                <div
+                  key={note.id}
+                  onClick={() => handleOpenNote(note.id)}
+                  className="p-3 sm:p-4 rounded-xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] hover:border-[#D6CEBE] dark:hover:border-[#443E3A] cursor-pointer group transition-all shadow-xs flex items-start gap-3 sm:gap-4"
+                >
+                  <BookCoverThumb
+                    coverUrl={note.bookMeta?.coverUrl}
+                    title={displayTitle}
+                    author={note.bookMeta?.author}
+                    size="sm"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="font-serif text-sm sm:text-base font-medium text-[#221F1D] dark:text-[#EDE8E1] tracking-tight group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors truncate">
+                          {displayTitle}
+                        </h3>
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#6B635B] dark:text-[#A8A196] mt-0.5">
+                          {note.bookMeta?.author && <span className="truncate">{note.bookMeta.author}</span>}
+                          {note.bookMeta?.author && <span aria-hidden="true">·</span>}
+                          <span className={`font-mono font-medium ${statusInfo.className}`}>
+                            {statusInfo.label}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-[#9C9388] dark:text-[#736C62]">
+                            {formatDate(note.updatedAt)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div
+                        className="flex items-center gap-0.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          onClick={() => toggleFavoriteNote(note.id)}
+                          className={`p-1 rounded-lg transition-colors ${
+                            note.favorite
+                              ? 'text-[#B45309] dark:text-[#F59E0B]'
+                              : 'text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1]'
+                          }`}
+                          title={note.favorite ? 'Favorited' : 'Add to Favorites'}
+                        >
+                          <Star size={14} fill={note.favorite ? 'currentColor' : 'none'} />
+                        </button>
+                        <button
+                          onClick={() => setNoteIdToDelete(note.id)}
+                          className="p-1 rounded-lg text-[#9C9388] hover:text-red-600 transition-colors opacity-100 sm:opacity-0 group-hover:opacity-100"
+                          title="Delete Note"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-[#6B635B] dark:text-[#A8A196] mt-1.5 leading-relaxed line-clamp-2">
+                      {note.excerpt || 'Belum ada ringkasan'}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ) : (
           /* List Mode */
           <div className="space-y-2 sm:space-y-3">
-            {filteredNotes.map((note) => (
-              <div
-                key={note.id}
-                onClick={() => handleOpenNote(note.id)}
-                className="p-3 sm:p-4 rounded-xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] hover:border-[#D6CEBE] dark:hover:border-[#443E3A] cursor-pointer group transition-all shadow-xs"
-              >
-                {/* Top Row: Category Type & Semantic Match on left, Date + Actions on top-right */}
-                <div className="flex items-center justify-between gap-3 mb-1.5">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`inline-flex items-center gap-1 uppercase tracking-wider font-semibold text-[10px] sm:text-[11px] font-mono shrink-0 ${
-                        note.type === 'reference'
-                          ? 'text-[#1E3A8A] dark:text-[#60A5FA]'
-                          : note.type === 'idea'
-                          ? 'text-[#B45309] dark:text-[#F59E0B]'
-                          : note.type === 'synthesis'
-                          ? 'text-[#6D28D9] dark:text-[#A78BFA]'
-                          : 'text-[#9A3412] dark:text-[#EA580C]'
-                      }`}
-                    >
-                      {note.type === 'synthesis' && <Sparkles size={10} />}
-                      <span>{note.type || 'thought'}</span>
-                    </span>
-                    {isSemanticSearch && search.trim() && semanticMatches.has(note.id) && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-medium bg-[#9A3412]/10 dark:bg-[#EA580C]/20 text-[#9A3412] dark:text-[#EA580C] border border-[#9A3412]/20 shrink-0">
-                        <Sparkles size={10} />
-                        {Math.round((semanticMatches.get(note.id) || 0) * 100)}% match
+            {filteredNotes.map((note) => {
+              const isBookNote = note.type === 'reference' && Boolean(note.bookMeta);
+              return (
+                <div
+                  key={note.id}
+                  onClick={() => handleOpenNote(note.id)}
+                  className="p-3 sm:p-4 rounded-xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] hover:border-[#D6CEBE] dark:hover:border-[#443E3A] cursor-pointer group transition-all shadow-xs"
+                >
+                  {/* Top Row: Category Type & Semantic Match on left, Date + Actions on top-right */}
+                  <div className="flex items-center justify-between gap-3 mb-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`inline-flex items-center gap-1 uppercase tracking-wider font-semibold text-[10px] sm:text-[11px] font-mono shrink-0 ${
+                          note.type === 'reference'
+                            ? 'text-[#1E3A8A] dark:text-[#60A5FA]'
+                            : note.type === 'idea'
+                            ? 'text-[#B45309] dark:text-[#F59E0B]'
+                            : note.type === 'synthesis'
+                            ? 'text-[#6D28D9] dark:text-[#A78BFA]'
+                            : 'text-[#9A3412] dark:text-[#EA580C]'
+                        }`}
+                      >
+                        {note.type === 'synthesis' && <Sparkles size={10} />}
+                        {isBookNote && <BookOpen size={10} />}
+                        <span>{isBookNote ? 'reference · buku' : note.type || 'thought'}</span>
                       </span>
+                      {isSemanticSearch && search.trim() && semanticMatches.has(note.id) && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-medium bg-[#9A3412]/10 dark:bg-[#EA580C]/20 text-[#9A3412] dark:text-[#EA580C] border border-[#9A3412]/20 shrink-0">
+                          <Sparkles size={10} />
+                          {Math.round((semanticMatches.get(note.id) || 0) * 100)}% match
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      className="flex items-center gap-1.5 text-xs font-mono text-[#9C9388] dark:text-[#736C62] shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <span>{formatDate(note.updatedAt)}</span>
+                      <button
+                        onClick={() => toggleFavoriteNote(note.id)}
+                        className={`p-1 rounded-lg transition-colors ${
+                          note.favorite
+                            ? 'text-[#B45309] dark:text-[#F59E0B]'
+                            : 'text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1]'
+                        }`}
+                        title={note.favorite ? 'Favorited' : 'Add to Favorites'}
+                      >
+                        <Star size={14} fill={note.favorite ? 'currentColor' : 'none'} />
+                      </button>
+                      <button
+                        onClick={() => setNoteIdToDelete(note.id)}
+                        className="p-1 rounded-lg text-[#9C9388] hover:text-red-600 transition-colors opacity-100 sm:opacity-0 group-hover:opacity-100"
+                        title="Delete Note"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Title & Preview (with optional mini book cover) */}
+                  <div className={isBookNote ? 'flex items-start gap-3' : ''}>
+                    {isBookNote && (
+                      <BookCoverThumb
+                        coverUrl={note.bookMeta?.coverUrl}
+                        title={note.bookMeta?.bookTitle || note.title}
+                        author={note.bookMeta?.author}
+                        size="xs"
+                        className="mt-0.5"
+                      />
                     )}
+                    <div className="min-w-0 flex-1">
+                      <h3 className="font-serif text-base font-medium text-[#221F1D] dark:text-[#EDE8E1] tracking-tight group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors leading-snug">
+                        {note.title || note.bookMeta?.bookTitle || 'Untitled Note'}
+                      </h3>
+                      {isBookNote && note.bookMeta?.author && (
+                        <p className="text-[11px] text-[#6B635B] dark:text-[#A8A196] mt-0.5 truncate">
+                          {note.bookMeta.author}
+                        </p>
+                      )}
+                      <p className="text-xs text-[#6B635B] dark:text-[#A8A196] mt-1 leading-relaxed line-clamp-2">
+                        {note.excerpt || 'No content preview'}
+                      </p>
+                    </div>
                   </div>
 
-                  <div
-                    className="flex items-center gap-1.5 text-xs font-mono text-[#9C9388] dark:text-[#736C62] shrink-0"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <span>{formatDate(note.updatedAt)}</span>
-                    <button
-                      onClick={() => toggleFavoriteNote(note.id)}
-                      className={`p-1 rounded-lg transition-colors ${
-                        note.favorite
-                          ? 'text-[#B45309] dark:text-[#F59E0B]'
-                          : 'text-[#9C9388] hover:text-[#221F1D] dark:hover:text-[#EDE8E1]'
-                      }`}
-                      title={note.favorite ? 'Favorited' : 'Add to Favorites'}
-                    >
-                      <Star size={14} fill={note.favorite ? 'currentColor' : 'none'} />
-                    </button>
-                    <button
-                      onClick={() => setNoteIdToDelete(note.id)}
-                      className="p-1 rounded-lg text-[#9C9388] hover:text-red-600 transition-colors opacity-100 sm:opacity-0 group-hover:opacity-100"
-                      title="Delete Note"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
+                  {/* Bottom Row: Tags Only */}
+                  {note.tags && note.tags.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9C9388] dark:text-[#736C62] font-mono mt-2.5 pt-2 border-t border-[#E8E2D8]/50 dark:border-[#2F2B28]/50">
+                      {note.tags.map((t, idx) => (
+                        <span key={t}>
+                          #{t}
+                          {idx < note.tags.length - 1 ? ' ·' : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
-
-                {/* Title & Full-width Preview */}
-                <h3 className="font-serif text-base font-medium text-[#221F1D] dark:text-[#EDE8E1] tracking-tight group-hover:text-[#9A3412] dark:group-hover:text-[#EA580C] transition-colors leading-snug">
-                  {note.title || 'Untitled Note'}
-                </h3>
-
-                <p className="text-xs text-[#6B635B] dark:text-[#A8A196] mt-1 leading-relaxed line-clamp-2">
-                  {note.excerpt || 'No content preview'}
-                </p>
-
-                {/* Bottom Row: Tags Only */}
-                {note.tags && note.tags.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9C9388] dark:text-[#736C62] font-mono mt-2.5 pt-2 border-t border-[#E8E2D8]/50 dark:border-[#2F2B28]/50">
-                    {note.tags.map((t, idx) => (
-                      <span key={t}>
-                        #{t}
-                        {idx < note.tags.length - 1 ? ' ·' : ''}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
+
+      {/* Card Hold / Context Action Menu */}
+      {actionNote &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] flex items-end md:items-center justify-center md:p-4 bg-black/45 backdrop-blur-[2px] animate-in fade-in duration-150"
+            onClick={() => setActionNoteId(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Opsi Catatan"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full md:max-w-xs rounded-t-2xl md:rounded-2xl bg-[#FAF7F2] dark:bg-[#1E1C1A] border-t md:border border-[#E8E2D8] dark:border-[#2F2B28] shadow-2xl overflow-hidden pb-[max(0.75rem,env(safe-area-inset-bottom))] md:pb-2 animate-in slide-in-from-bottom-4 md:zoom-in-95 duration-150 select-none"
+            >
+              {/* Mobile drag bar */}
+              <div className="md:hidden flex justify-center pt-2.5 pb-1">
+                <span className="w-9 h-1 rounded-full bg-[#D6CEBE] dark:bg-[#3A3532]" />
+              </div>
+
+              {/* Card summary header */}
+              <div className="px-4 py-3 border-b border-[#E8E2D8] dark:border-[#2F2B28] flex items-center gap-3">
+                {actionNote.type === 'reference' && actionNote.bookMeta && (
+                  <BookCoverThumb
+                    coverUrl={actionNote.bookMeta.coverUrl}
+                    title={actionNote.bookMeta.bookTitle || actionNote.title}
+                    author={actionNote.bookMeta.author}
+                    size="xs"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-[10px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                    {actionNote.type === 'reference' && actionNote.bookMeta
+                      ? 'reference · buku'
+                      : actionNote.type || 'thought'}{' '}
+                    · {formatDate(actionNote.updatedAt)}
+                  </p>
+                  <h4 className="font-serif text-sm font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate mt-0.5">
+                    {actionNote.title || actionNote.bookMeta?.bookTitle || 'Untitled Note'}
+                  </h4>
+                </div>
+              </div>
+
+              {/* Action options */}
+              <div className="p-2 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleFavoriteNote(actionNote.id);
+                    setActionNoteId(null);
+                  }}
+                  className="w-full min-h-[44px] px-3 py-2.5 rounded-xl flex items-center gap-3 text-left text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] hover:bg-[#ECE4DC] dark:hover:bg-[#272422] transition-colors"
+                >
+                  <Star
+                    size={16}
+                    className={
+                      actionNote.favorite
+                        ? 'text-[#B45309] dark:text-[#F59E0B]'
+                        : 'text-[#6B635B] dark:text-[#A8A196]'
+                    }
+                    fill={actionNote.favorite ? 'currentColor' : 'none'}
+                  />
+                  <span>{actionNote.favorite ? 'Hapus dari Favorit' : 'Tambahkan ke Favorit'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleArchiveNote(actionNote.id);
+                    setActionNoteId(null);
+                  }}
+                  className="w-full min-h-[44px] px-3 py-2.5 rounded-xl flex items-center gap-3 text-left text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] hover:bg-[#ECE4DC] dark:hover:bg-[#272422] transition-colors"
+                >
+                  <Archive size={16} className="text-[#6B635B] dark:text-[#A8A196]" />
+                  <span>{actionNote.archived ? 'Pulihkan dari Arsip' : 'Arsipkan Catatan'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = actionNote.id;
+                    setActionNoteId(null);
+                    setNoteIdToDelete(id);
+                  }}
+                  className="w-full min-h-[44px] px-3 py-2.5 rounded-xl flex items-center gap-3 text-left text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+                >
+                  <Trash2 size={16} />
+                  <span>Hapus Catatan</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Delete Confirmation Modal */}
       <DeleteConfirmModal
