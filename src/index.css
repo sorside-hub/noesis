@@ -422,3 +422,27 @@
   background-color: var(--text-primary);
   color: var(--canvas-bg);
 }
+
+/* In-note Find Highlights (non-mutating ProseMirror decorations) */
+.noesis-find-match {
+  background-color: color-mix(in srgb, var(--accent-amber) 24%, transparent);
+  color: inherit;
+  border-radius: 0.2rem;
+}
+
+.dark .noesis-find-match {
+  background-color: color-mix(in srgb, var(--accent-amber) 28%, transparent);
+}
+
+.noesis-find-match.noesis-find-active {
+  background-color: var(--accent-terracotta);
+  color: #ffffff;
+  box-shadow: 0 0 0 1px var(--accent-terracotta);
+}
+
+.dark .noesis-find-match.noesis-find-active {
+  background-color: var(--accent-amber);
+  color: var(--canvas-bg);
+  box-shadow: 0 0 0 1px var(--accent-amber);
+}
+

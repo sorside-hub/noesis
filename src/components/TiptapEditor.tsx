@@ -23,6 +23,9 @@ import {
   Copy,
   MoreVertical,
   ChevronLeft,
+  ChevronDown,
+  ChevronUp,
+  Check,
   Trash2,
   PanelRight,
   PanelRightClose,
@@ -90,6 +93,7 @@ import { useBackOverlay } from '../hooks/useBackOverlay';
 import { MobileBottomSheet } from './MobileBottomSheet';
 import { useScrollRestoration } from '../hooks/useScrollRestoration';
 import { createTiptapClipboardProps, copyFormattedNoteToClipboard } from '../lib/tiptapClipboard';
+import { FindInNoteExtension, findInNotePluginKey } from '../lib/tiptapFind';
 
 interface TiptapEditorProps {
   isFullScreen?: boolean;
@@ -188,6 +192,13 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
   const [imageCaption, setImageCaption] = useState('');
   const [copiedNotification, setCopiedNotification] = useState(false);
   const [showActionMenu, setShowActionMenu] = useState(false);
+  const [showTypeMenu, setShowTypeMenu] = useState(false);
+  const [showFindBar, setShowFindBar] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findActiveIndex, setFindActiveIndex] = useState(0);
+  const [findMatchCount, setFindMatchCount] = useState(0);
+  const findInputRef = React.useRef<HTMLInputElement | null>(null);
+  const shouldScrollToFindMatchRef = React.useRef(false);
   const [showInspector, setShowInspector] = useState(false);
   const [showMobileInspector, setShowMobileInspector] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<'metadata' | 'related'>('metadata');
@@ -223,11 +234,21 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     top: number;
   } | null>(null);
 
+  const closeFindBar = useCallback(() => {
+    setShowFindBar(false);
+    setFindQuery('');
+    setFindActiveIndex(0);
+    setFindMatchCount(0);
+    shouldScrollToFindMatchRef.current = false;
+  }, []);
+
   useBackOverlay(showMobileInspector, () => setShowMobileInspector(false), 'tiptap-mobile-inspector');
   useBackOverlay(showDeleteModal, () => setShowDeleteModal(false), 'tiptap-delete-modal');
   useBackOverlay(showLinkDialog, () => setShowLinkDialog(false), 'tiptap-link-dialog');
   useBackOverlay(showImageDialog, () => setShowImageDialog(false), 'tiptap-image-dialog');
   useBackOverlay(showActionMenu, () => setShowActionMenu(false), 'tiptap-action-menu');
+  useBackOverlay(showTypeMenu, () => setShowTypeMenu(false), 'tiptap-type-menu');
+  useBackOverlay(showFindBar, closeFindBar, 'tiptap-find-bar');
   useBackOverlay(showLinkSearchDropdown, () => setShowLinkSearchDropdown(false), 'tiptap-link-related-dropdown');
 
   // Lazy-load stored vector map when opening Link Note dropdown so Saran Terkait can use BGE-M3 vectors
@@ -247,6 +268,9 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
       setSourceInput(activeNote.source || '');
     }
     setInspectorTab('metadata');
+    setShowTypeMenu(false);
+    setShowActionMenu(false);
+    closeFindBar();
     setShowLinkSearchDropdown(false);
     setSearchRelatedQuery('');
     setIsGeneratingTitle(false);
@@ -295,6 +319,7 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
       Placeholder.configure({
         placeholder: 'Write your thoughts, observations, or draft an essay...',
       }),
+      FindInNoteExtension,
     ],
     content: activeNote?.content || '',
     editorProps: {
@@ -431,6 +456,11 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
       if (editor.state.selection.empty) {
         setDesktopSelectionCoords(null);
       }
+      const findState = findInNotePluginKey.getState(editor.state);
+      if (findState && findState.searchTerm) {
+        setFindMatchCount(findState.matches.length);
+        setFindActiveIndex(findState.activeIndex);
+      }
       const currentId = activeNoteIdRef.current;
       if (currentId) {
         const html = editor.getHTML();
@@ -455,6 +485,77 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [slashTrigger]);
+
+  const openFindBar = useCallback(() => {
+    setShowActionMenu(false);
+    setShowTypeMenu(false);
+    if (editor && !editor.isDestroyed && !editor.state.selection.empty) {
+      const selectedText = editor.state.doc
+        .textBetween(editor.state.selection.from, editor.state.selection.to, ' ')
+        .trim();
+      if (selectedText && selectedText.length <= 64 && !selectedText.includes('\n')) {
+        setFindQuery(selectedText);
+        setFindActiveIndex(0);
+        shouldScrollToFindMatchRef.current = true;
+      }
+    }
+    setShowFindBar(true);
+    requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  }, [editor]);
+
+  const stepFindMatch = useCallback(
+    (delta: number) => {
+      if (findMatchCount <= 0) return;
+      shouldScrollToFindMatchRef.current = true;
+      setFindActiveIndex((prev) => (((prev + delta) % findMatchCount) + findMatchCount) % findMatchCount);
+    },
+    [findMatchCount]
+  );
+
+  // Ctrl+F / Cmd+F opens in-note find bar while editing a note
+  useEffect(() => {
+    if (!activeNote) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        openFindBar();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeNote?.id, openFindBar]);
+
+  // Sync in-note search query & active match index to ProseMirror decorations (non-mutating)
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const term = showFindBar ? findQuery : '';
+    const tr = editor.state.tr.setMeta(findInNotePluginKey, {
+      searchTerm: term,
+      activeIndex: findActiveIndex,
+    });
+    editor.view.dispatch(tr);
+
+    const nextState = findInNotePluginKey.getState(editor.state);
+    const count = nextState?.matches.length ?? 0;
+    setFindMatchCount(count);
+    if (nextState && count > 0 && nextState.activeIndex !== findActiveIndex) {
+      setFindActiveIndex(nextState.activeIndex);
+    }
+
+    if (shouldScrollToFindMatchRef.current && term.trim() && count > 0) {
+      shouldScrollToFindMatchRef.current = false;
+      requestAnimationFrame(() => {
+        if (editor.isDestroyed) return;
+        const activeEl = editor.view.dom.querySelector('.noesis-find-active') as HTMLElement | null;
+        activeEl?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      });
+    } else if (!term.trim() || count === 0) {
+      shouldScrollToFindMatchRef.current = false;
+    }
+  }, [editor, showFindBar, findQuery, findActiveIndex, activeNote?.id]);
 
   // Keep wikilink popup coords synced when editor scrolls or mobile keyboard opens/resizes
   useEffect(() => {
@@ -1099,42 +1200,118 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
   return (
     <div
       className="flex-1 flex h-full bg-[#FAF7F2] dark:bg-[#151413] relative overflow-hidden"
-      onClick={() => setShowActionMenu(false)}
+      onClick={() => {
+        setShowActionMenu(false);
+        setShowTypeMenu(false);
+      }}
     >
       {/* Main Center Canvas */}
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden">
         {/* Top Header Bar */}
-        <div className="flex items-center justify-between px-3 sm:px-6 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 border-b border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2]/90 dark:bg-[#151413]/90 backdrop-blur-sm z-10 shrink-0">
+        <div className="flex items-center justify-between gap-2 px-3 sm:px-6 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 border-b border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2]/90 dark:bg-[#151413]/90 backdrop-blur-sm z-10 shrink-0">
           {/* Left: Library Back Navigation & Note Type */}
-          <div className="flex items-center gap-2 text-xs truncate">
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs min-w-0">
             <button
+              type="button"
               onClick={() => navigateBack()}
-              className="flex items-center gap-1 font-medium text-[#9A3412] dark:text-[#EA580C] hover:underline"
+              aria-label={`Kembali ke ${backTargetLabel}`}
               title={`Return to ${backTargetLabel}`}
+              className="flex items-center gap-1 p-1 sm:p-0 -ml-1 sm:ml-0 rounded-lg sm:rounded-none font-medium text-[#9A3412] dark:text-[#EA580C] hover:bg-[#ECE4DC]/70 dark:hover:bg-[#272422]/70 sm:hover:bg-transparent sm:dark:hover:bg-transparent sm:hover:underline transition-colors shrink-0 cursor-pointer"
             >
-              <ChevronLeft size={16} />
-              <span>{backTargetLabel}</span>
+              <ChevronLeft size={18} className="sm:w-4 sm:h-4" />
+              <span className="hidden sm:inline">{backTargetLabel}</span>
             </button>
 
-            <span className="text-[#9C9388]">/</span>
+            <span className="hidden sm:inline text-[#9C9388] shrink-0">/</span>
 
-            <span
-              className={`inline-flex items-center gap-1 text-[10px] uppercase font-mono tracking-wider px-2 py-0.5 rounded border ${getTypeStyle(
-                activeNote.type || 'thought'
-              )}`}
-            >
-              {activeNote.type === 'synthesis' && <Sparkles size={10} />}
-              {activeNote.type === 'reference' && activeNote.bookMeta && <BookOpen size={10} />}
-              <span>
-                {activeNote.type === 'reference' && activeNote.bookMeta
-                  ? 'reference · buku'
-                  : activeNote.type || 'thought'}
+            {activeNote.type === 'synthesis' ? (
+              <span
+                title="Synthesis (otomatis dari Discover)"
+                className={`inline-flex items-center gap-1 text-[10px] uppercase font-mono tracking-wider px-2 py-0.5 rounded border shrink-0 ${getTypeStyle(
+                  'synthesis'
+                )}`}
+              >
+                <Sparkles size={10} />
+                <span>synthesis</span>
               </span>
-            </span>
+            ) : (
+              <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActionMenu(false);
+                    setShowTypeMenu((prev) => !prev);
+                  }}
+                  aria-haspopup="menu"
+                  aria-expanded={showTypeMenu}
+                  title="Ubah kategori catatan"
+                  className={`inline-flex items-center gap-1 text-[10px] uppercase font-mono tracking-wider px-2 py-0.5 rounded border cursor-pointer transition-all hover:opacity-90 active:scale-[0.98] ${getTypeStyle(
+                    activeNote.type || 'thought'
+                  )}`}
+                >
+                  {activeNote.type === 'reference' && activeNote.bookMeta && <BookOpen size={10} />}
+                  <span className="truncate max-w-[116px] sm:max-w-none">
+                    {activeNote.type === 'reference' && activeNote.bookMeta
+                      ? 'reference · buku'
+                      : activeNote.type || 'thought'}
+                  </span>
+                  <ChevronDown
+                    size={11}
+                    className={`opacity-75 shrink-0 transition-transform duration-150 ${
+                      showTypeMenu ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {showTypeMenu && (
+                  <div
+                    role="menu"
+                    className="absolute left-0 mt-2 w-44 rounded-xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] shadow-xl py-1.5 z-30 animate-in fade-in zoom-in-95 duration-150"
+                  >
+                    <div className="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-[#9C9388] border-b border-[#E8E2D8]/60 dark:border-[#2F2B28]/60 mb-1">
+                      Kategori Catatan
+                    </div>
+                    {(['thought', 'reference', 'idea'] as ManualNoteType[]).map((t) => {
+                      const isSelected = (activeNote.type || 'thought') === t;
+                      return (
+                        <button
+                          key={t}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            handleTypeChange(t);
+                            setShowTypeMenu(false);
+                          }}
+                          className={`w-full px-3 py-1.5 text-xs flex items-center justify-between gap-2 hover:bg-[#FAF7F2] dark:hover:bg-[#272422] text-left transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'text-[#221F1D] dark:text-[#EDE8E1] font-medium'
+                              : 'text-[#6B635B] dark:text-[#A8A196]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <span className={`inline-block w-2 h-2 rounded-full border ${getTypeStyle(t)}`} />
+                            <span className="font-mono uppercase tracking-wider text-[11px]">{t}</span>
+                          </span>
+                          {isSelected && (
+                            <Check size={13} className="text-[#9A3412] dark:text-[#EA580C] shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Right: Embedding Status Dot, Favorite, Document Actions Menu, and Drawer Toggle */}
-          <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="flex items-center gap-1.5 shrink-0"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowTypeMenu(false);
+            }}
+          >
             {/* Embedding Status Indicator (Dot or X when excluded) */}
             {(() => {
               if (activeNote.excludeFromEmbed) {
@@ -1303,6 +1480,20 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
                   </button>
 
                   <button
+                    type="button"
+                    onClick={openFindBar}
+                    className="w-full px-3 py-1.5 text-xs flex items-center justify-between gap-2 text-[#6B635B] dark:text-[#A8A196] hover:bg-[#FAF7F2] dark:hover:bg-[#272422] text-left transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Search size={14} />
+                      <span>Cari di catatan</span>
+                    </span>
+                    <span className="hidden sm:inline text-[10px] font-mono text-[#9C9388] dark:text-[#736C62]">
+                      Ctrl+F
+                    </span>
+                  </button>
+
+                  <button
                     onClick={handleCopyNote}
                     className="w-full px-3 py-1.5 text-xs flex items-center gap-2 text-[#6B635B] dark:text-[#A8A196] hover:bg-[#FAF7F2] dark:hover:bg-[#272422] text-left transition-colors"
                   >
@@ -1349,6 +1540,84 @@ export const TiptapEditor: React.FC<TiptapEditorProps> = () => {
             </button>
           </div>
         </div>
+
+        {/* Collapsible In-Note Find Bar */}
+        {showFindBar && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-6 py-2 border-b border-[#E8E2D8] dark:border-[#2F2B28] bg-[#F5EFEB]/95 dark:bg-[#1E1C1A]/95 backdrop-blur-sm z-10 shrink-0"
+          >
+            <div className="flex-1 min-w-0 max-w-md flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#151413] border border-[#E8E2D8] dark:border-[#2F2B28] focus-within:border-[#9A3412] dark:focus-within:border-[#EA580C] transition-colors">
+              <Search size={14} className="text-[#9C9388] dark:text-[#736C62] shrink-0" />
+              <input
+                ref={findInputRef}
+                type="text"
+                value={findQuery}
+                onChange={(e) => {
+                  shouldScrollToFindMatchRef.current = true;
+                  setFindQuery(e.target.value);
+                  setFindActiveIndex(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    stepFindMatch(e.shiftKey ? -1 : 1);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    closeFindBar();
+                    editor?.commands.focus();
+                  }
+                }}
+                placeholder="Cari kata di catatan..."
+                aria-label="Cari kata di catatan"
+                className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm text-[#221F1D] dark:text-[#EDE8E1] placeholder:text-[#9C9388] dark:placeholder:text-[#736C62] focus:outline-none"
+              />
+              {findQuery.trim().length > 0 && (
+                <span
+                  className={`text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0 ${
+                    findMatchCount === 0
+                      ? 'text-[#B45309] dark:text-[#F59E0B]'
+                      : 'text-[#6B635B] dark:text-[#A8A196]'
+                  }`}
+                >
+                  {findMatchCount === 0 ? '0 hasil' : `${findActiveIndex + 1}/${findMatchCount}`}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => stepFindMatch(-1)}
+                disabled={findMatchCount === 0}
+                aria-label="Hasil sebelumnya"
+                title="Sebelumnya (Shift+Enter)"
+                className="p-2 sm:p-1.5 rounded-lg text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#ECE4DC] dark:hover:bg-[#272422] disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+              >
+                <ChevronUp size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={() => stepFindMatch(1)}
+                disabled={findMatchCount === 0}
+                aria-label="Hasil berikutnya"
+                title="Berikutnya (Enter)"
+                className="p-2 sm:p-1.5 rounded-lg text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#ECE4DC] dark:hover:bg-[#272422] disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+              >
+                <ChevronDown size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={closeFindBar}
+                aria-label="Tutup pencarian catatan"
+                title="Tutup (Esc)"
+                className="p-2 sm:p-1.5 rounded-lg text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] hover:bg-[#ECE4DC] dark:hover:bg-[#272422] transition-colors cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Note Copied Toast */}
         {copiedNotification && (
