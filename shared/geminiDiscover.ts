@@ -318,6 +318,109 @@ Tugas & Aturan Kejujuran Epistemik:
   return { success: true, providerUsed, modelUsed, fallbackUsed, aiTrace, result };
 }
 
+export async function triageConnectionsWithGemini(
+  envOrKey: AiServerEnv | string | undefined,
+  body: { pairs?: any[]; aiRouting?: unknown }
+) {
+  const { pairs, aiRouting } = body || {};
+
+  if (!Array.isArray(pairs) || pairs.length === 0) {
+    throw new DiscoverApiError('Minimal 1 pasangan catatan diperlukan untuk penyaringan AI.', 400);
+  }
+
+  const normalizedPairs = pairs
+    .slice(0, 15)
+    .filter((p) => p && p.pairKey && p.itemA && p.itemB)
+    .map((p: any, idx: number) => {
+      const contentA = stripHtml(String(p.itemA.content || p.itemA.excerpt || '')).slice(0, 550);
+      const contentB = stripHtml(String(p.itemB.content || p.itemB.excerpt || '')).slice(0, 550);
+      const tagsA = Array.isArray(p.itemA.tags) && p.itemA.tags.length > 0 ? p.itemA.tags.join(', ') : '-';
+      const tagsB = Array.isArray(p.itemB.tags) && p.itemB.tags.length > 0 ? p.itemB.tags.join(', ') : '-';
+
+      return {
+        pairKey: String(p.pairKey),
+        promptBlock: `[PASANGAN ${idx + 1}] pairKey: "${String(p.pairKey)}"
+- Item A (${p.itemA.kind === 'fragment' ? 'Fragment' : 'Catatan'}): "${String(p.itemA.title || 'Tanpa Judul')}" | Tags: ${tagsA}
+  Ringkasan: ${contentA || '(kosong)'}
+- Item B (${p.itemB.kind === 'fragment' ? 'Fragment' : 'Catatan'}): "${String(p.itemB.title || 'Tanpa Judul')}" | Tags: ${tagsB}
+  Ringkasan: ${contentB || '(kosong)'}`,
+      };
+    });
+
+  if (normalizedPairs.length === 0) {
+    throw new DiscoverApiError('Format pasangan untuk penyaringan AI tidak valid.', 400);
+  }
+
+  const prompt = `Lakukan penyaringan cepat terhadap daftar pasangan catatan/fragment berikut untuk membedakan mana yang punya KETERKAITAN KONSEP NYATA vs sekadar BERSINGGUNGAN LONGGAR / PERMUKAAN.
+
+Aturan penilaian STRICT:
+- Pilih "meaningful" HANYA jika kedua item benar-benar saling melengkapi argumen/gagasan, memperluas ide yang sama, saling mendasari secara logis, atau menyajikan sudut pandang berlawanan yang bermakna jika disandingkan.
+- Pilih "loose" jika keduanya hanya kebetulan menyebut nama/entitas/latar/kata kunci yang sama (misalnya sama-sama menyebut satu judul anime/tokoh/istilah populer) TETAPI inti pembahasan, topik, atau konsepnya sebenarnya tidak nyambung atau tidak memberi nilai tambah saat digabung.
+- Jangan memaksakan koneksi. Jika ragu atau koneksinya dangkal, pilih "loose".
+- Isi "reason" dalam 1 kalimat sangat singkat (maksimal 12 kata) mengikuti bahasa utama isi catatan.
+
+Daftar pasangan:
+${normalizedPairs.map((p) => p.promptBlock).join('\n\n')}`;
+
+  const { data: rawResult, providerUsed, modelUsed, fallbackUsed, aiTrace } =
+    await callAiWithDelayedRetry(envOrKey, aiRouting, {
+      systemInstruction:
+        'Kamu adalah filter kualitas koneksi gagasan di Noesis. Tugasmu memangkas rekomendasi yang hanya mirip topik permukaan/entitas tanpa kaitan konsep nyata.',
+      prompt,
+      responseFormat: 'json',
+      thinkingLevel: 'LOW',
+      temperature: 0.15,
+      geminiSchema: {
+        type: Type.OBJECT,
+        properties: {
+          assessments: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                pairKey: { type: Type.STRING },
+                verdict: {
+                  type: Type.STRING,
+                  description: "'meaningful' atau 'loose'",
+                },
+                reason: {
+                  type: Type.STRING,
+                  description: 'Alasan singkat maksimal 12 kata.',
+                },
+              },
+              required: ['pairKey', 'verdict', 'reason'],
+            },
+          },
+        },
+        required: ['assessments'],
+      },
+      jsonShapeHint: `{
+  "assessments": [
+    { "pairKey": "idA::idB", "verdict": "meaningful" | "loose", "reason": "string (maks 12 kata)" }
+  ]
+}`,
+    });
+
+  const validInputKeys = new Set(normalizedPairs.map((p) => p.pairKey));
+  const rawAssessments = Array.isArray(rawResult?.assessments) ? rawResult.assessments : [];
+  const assessments = rawAssessments
+    .filter((a: any) => a && validInputKeys.has(String(a.pairKey || '')))
+    .map((a: any) => ({
+      pairKey: String(a.pairKey),
+      verdict: String(a.verdict || '').trim().toLowerCase() === 'meaningful' ? 'meaningful' : 'loose',
+      reason: String(a.reason || '').trim(),
+    }));
+
+  return {
+    success: true,
+    providerUsed,
+    modelUsed,
+    fallbackUsed,
+    aiTrace,
+    result: { assessments },
+  };
+}
+
 export async function summarizeClusterWithGemini(
   envOrKey: AiServerEnv | string | undefined,
   body: { items?: any[]; aiRouting?: unknown }

@@ -8,6 +8,7 @@ import {
   Project,
   ProjectSection,
   ProjectStatus,
+  ProjectWritingMode,
   RelicType,
   FragmentType,
   ManualNoteType,
@@ -231,6 +232,7 @@ interface NoesisContextType {
   createProject: (params: {
     title: string;
     description?: string;
+    mode?: ProjectWritingMode;
     status?: ProjectStatus;
     enableWordGoal?: boolean;
     targetWordCount?: number;
@@ -697,6 +699,7 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
             const milestones = Array.isArray(p.milestones) ? p.milestones : [];
             return {
               ...p,
+              mode: p.mode === 'single' ? 'single' : 'structured',
               status: normalizeProjectStatus(p.status),
               enableWordGoal: Boolean(p.enableWordGoal),
               targetWordCount: Number(p.targetWordCount) || 0,
@@ -3347,6 +3350,7 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const createProject = ({
     title,
     description = '',
+    mode = 'structured',
     status = 'active',
     enableWordGoal = false,
     targetWordCount = 0,
@@ -3358,6 +3362,7 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }: {
     title: string;
     description?: string;
+    mode?: ProjectWritingMode;
     status?: ProjectStatus;
     enableWordGoal?: boolean;
     targetWordCount?: number;
@@ -3370,11 +3375,12 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const now = new Date().toISOString();
     const ts = Date.now();
     const newId = `proj-${ts}`;
+    const normalizedMode: ProjectWritingMode = mode === 'single' ? 'single' : 'structured';
 
     const cleanSectionTitles = initialSections.map((s) => s.trim()).filter(Boolean);
     const cleanMilestoneTitles = initialMilestones.map((m) => m.trim()).filter(Boolean);
 
-    const sections: ProjectSection[] = cleanSectionTitles.map((sTitle, idx) => ({
+    let sections: ProjectSection[] = cleanSectionTitles.map((sTitle, idx) => ({
       id: `sec-${ts}-${idx}`,
       title: sTitle,
       content: '<p></p>',
@@ -3382,6 +3388,19 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       order: idx,
       updatedAt: now,
     }));
+
+    if (normalizedMode === 'single' && sections.length === 0) {
+      sections = [
+        {
+          id: `sec-${ts}-0`,
+          title: title.trim() || 'Tulisan Utama',
+          content: '<p></p>',
+          status: 'draft',
+          order: 0,
+          updatedAt: now,
+        },
+      ];
+    }
 
     const milestones = cleanMilestoneTitles.map((mTitle, idx) => ({
       id: `ms-${ts}-${idx}`,
@@ -3393,6 +3412,7 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       id: newId,
       title: title.trim() || 'Project Baru',
       description: description.trim(),
+      mode: normalizedMode,
       status: normalizeProjectStatus(status),
       progress: 0,
       enableWordGoal: Boolean(enableWordGoal),
@@ -3419,7 +3439,27 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     let updatedTarget: Project | null = null;
     const next = projectsRef.current.map((p) => {
       if (p.id !== id) return p;
-      const mergedSections = updates.sections ?? p.sections ?? [];
+      const nextMode: ProjectWritingMode =
+        updates.mode !== undefined
+          ? updates.mode === 'single'
+            ? 'single'
+            : 'structured'
+          : p.mode === 'single'
+          ? 'single'
+          : 'structured';
+      let mergedSections = updates.sections ?? p.sections ?? [];
+      if (nextMode === 'single' && mergedSections.length === 0) {
+        mergedSections = [
+          {
+            id: `sec-${Date.now()}-0`,
+            title: (updates.title ?? p.title).trim() || 'Tulisan Utama',
+            content: '<p></p>',
+            status: 'draft',
+            order: 0,
+            updatedAt: now,
+          },
+        ];
+      }
       const mergedMilestones = updates.milestones ?? p.milestones ?? [];
       const computedProgress =
         updates.progress !== undefined
@@ -3434,6 +3474,7 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       updatedTarget = {
         ...p,
         ...updates,
+        mode: nextMode,
         status: normalizeProjectStatus(updates.status ?? p.status),
         sections: mergedSections,
         milestones: mergedMilestones,
@@ -3612,9 +3653,13 @@ export const NoesisProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const newId = `note-${Date.now()}`;
     const note: Note = {
       id: newId,
-      title: target.title || 'Master Karya Project',
+      title: target.title || 'Salinan Project',
       content: compiledHtml || '<p></p>',
-      excerpt: plainText.slice(0, 180) || 'Salinan Master Utuh dari Project',
+      excerpt:
+        plainText.slice(0, 180) ||
+        (target.mode === 'single'
+          ? 'Salinan tulisan dari Project'
+          : 'Salinan Master Utuh dari Project'),
       type: 'thought',
       tags: ['project-master'],
       source: `Project: ${target.title}`,

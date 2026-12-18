@@ -152,9 +152,16 @@ export const computeConnectionCandidates = (
   vectorMap: VectorMapResult | null,
   dismissedPairKeys: Set<string>,
   approvedPairKeys: Set<string>,
-  options: { minVectorThreshold?: number; limit?: number } = {}
+  options: {
+    minVectorThreshold?: number;
+    minKeywordThreshold?: number;
+    maxAppearancesPerItem?: number;
+    limit?: number;
+  } = {}
 ): ConnectionCandidate[] => {
-  const minVectorThreshold = options.minVectorThreshold ?? 0.48;
+  const minVectorThreshold = options.minVectorThreshold ?? 0.52;
+  const minKeywordThreshold = options.minKeywordThreshold ?? 0.26;
+  const maxAppearancesPerItem = options.maxAppearancesPerItem ?? 2;
   const limit = options.limit ?? 12;
   const entries = buildUnifiedEntries(notes, fragments, vectorMap, {
     excludeSynthesisNotes: true,
@@ -194,7 +201,7 @@ export const computeConnectionCandidates = (
       } else {
         // Graceful offline/unembedded fallback using keyword + tag overlap
         const score = computeKeywordSimilarity(a.item, b.item);
-        if (score >= 0.18) {
+        if (score >= minKeywordThreshold) {
           candidates.push({
             pairKey,
             itemA: a.item,
@@ -208,7 +215,28 @@ export const computeConnectionCandidates = (
   }
 
   candidates.sort((x, y) => y.score - x.score);
-  return candidates.slice(0, limit);
+
+  if (maxAppearancesPerItem <= 0) {
+    return candidates.slice(0, limit);
+  }
+
+  // Anti-dominance diversity cap: keep top-scoring pairs while preventing one item from flooding the list
+  const itemCounts = new Map<string, number>();
+  const diverseCandidates: ConnectionCandidate[] = [];
+
+  for (const cand of candidates) {
+    const countA = itemCounts.get(cand.itemA.id) || 0;
+    const countB = itemCounts.get(cand.itemB.id) || 0;
+    if (countA >= maxAppearancesPerItem || countB >= maxAppearancesPerItem) {
+      continue;
+    }
+    diverseCandidates.push(cand);
+    itemCounts.set(cand.itemA.id, countA + 1);
+    itemCounts.set(cand.itemB.id, countB + 1);
+    if (diverseCandidates.length >= limit) break;
+  }
+
+  return diverseCandidates;
 };
 
 /**
@@ -679,6 +707,43 @@ export const requestAnalyzeConnection = async (
     modelUsed: json.modelUsed,
     fallbackUsed: json.fallbackUsed,
     aiTrace: json.aiTrace,
+  };
+};
+
+export interface ConnectionTriageAssessment {
+  pairKey: string;
+  verdict: 'meaningful' | 'loose';
+  reason: string;
+  providerUsed?: AiProviderId;
+  modelUsed?: string;
+}
+
+export const requestTriageConnections = async (
+  pairs: { pairKey: string; itemA: DiscoverSourceItem; itemB: DiscoverSourceItem }[]
+): Promise<{
+  assessments: ConnectionTriageAssessment[];
+  providerUsed?: AiProviderId;
+  modelUsed?: string;
+}> => {
+  const json = await postAiJson<any>(
+    '/api/discover/triage-connections',
+    { pairs },
+    'Gagal menyaring koneksi dengan AI.'
+  );
+
+  const rawList = Array.isArray(json?.result?.assessments) ? json.result.assessments : [];
+  const assessments: ConnectionTriageAssessment[] = rawList.map((a: any) => ({
+    pairKey: String(a.pairKey || ''),
+    verdict: a.verdict === 'meaningful' ? 'meaningful' : 'loose',
+    reason: String(a.reason || '').trim(),
+    providerUsed: json.providerUsed,
+    modelUsed: json.modelUsed,
+  }));
+
+  return {
+    assessments,
+    providerUsed: json.providerUsed,
+    modelUsed: json.modelUsed,
   };
 };
 

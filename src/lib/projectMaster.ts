@@ -1,5 +1,8 @@
-import { Project, ProjectSection, Milestone } from '../types';
+import { Project, ProjectSection, Milestone, ProjectWritingMode } from '../types';
 import { cleanTextForEmbedding } from './cloudflareEmbedding';
+
+export const getProjectMode = (project?: Pick<Project, 'mode'> | null): ProjectWritingMode =>
+  project?.mode === 'single' ? 'single' : 'structured';
 
 export const countWordsFromContent = (rawHtmlOrText: string): number => {
   const cleaned = cleanTextForEmbedding(rawHtmlOrText || '').trim();
@@ -69,6 +72,7 @@ const escapeHtml = (text: string): string =>
 
 export const compileProjectMasterHtml = (project: Project): string => {
   const sections = getSortedProjectSections(project);
+  const isSingle = getProjectMode(project) === 'single';
   const parts: string[] = [];
 
   if (project.description?.trim()) {
@@ -76,11 +80,13 @@ export const compileProjectMasterHtml = (project: Project): string => {
   }
 
   for (const sec of sections) {
-    parts.push(`<h2>${escapeHtml(sec.title || 'Bagian Tanpa Judul')}</h2>`);
+    if (!isSingle) {
+      parts.push(`<h2>${escapeHtml(sec.title || 'Bagian Tanpa Judul')}</h2>`);
+    }
     const cleaned = (sec.content || '').trim();
     if (cleaned && cleanTextForEmbedding(cleaned).trim().length > 0) {
       parts.push(cleaned);
-    } else {
+    } else if (!isSingle) {
       parts.push('<p><em>(Bagian ini belum diisi)</em></p>');
     }
   }
@@ -195,6 +201,7 @@ export const htmlToCleanMarkdown = (html: string): string => {
 
 export const compileProjectMasterMarkdown = (project: Project): string => {
   const sections = getSortedProjectSections(project);
+  const isSingle = getProjectMode(project) === 'single';
   const blocks: string[] = [];
 
   blocks.push(`# ${project.title || 'Project Tanpa Judul'}`);
@@ -203,7 +210,9 @@ export const compileProjectMasterMarkdown = (project: Project): string => {
   }
 
   for (const sec of sections) {
-    blocks.push(`## ${sec.title || 'Bagian Tanpa Judul'}`);
+    if (!isSingle) {
+      blocks.push(`## ${sec.title || 'Bagian Tanpa Judul'}`);
+    }
     const mdBody = htmlToCleanMarkdown(sec.content || '');
     if (mdBody) {
       blocks.push(mdBody);
@@ -215,6 +224,7 @@ export const compileProjectMasterMarkdown = (project: Project): string => {
 
 export const compileProjectMasterPlainText = (project: Project): string => {
   const sections = getSortedProjectSections(project);
+  const isSingle = getProjectMode(project) === 'single';
   const blocks: string[] = [];
 
   blocks.push(project.title || 'Project Tanpa Judul');
@@ -223,7 +233,9 @@ export const compileProjectMasterPlainText = (project: Project): string => {
   }
 
   for (const sec of sections) {
-    blocks.push(sec.title || 'Bagian Tanpa Judul');
+    if (!isSingle) {
+      blocks.push(sec.title || 'Bagian Tanpa Judul');
+    }
     const md = htmlToCleanMarkdown(sec.content || '')
       .replace(/^#{1,3}\s+/gm, '')
       .replace(/\*\*(.*?)\*\*/g, '$1')

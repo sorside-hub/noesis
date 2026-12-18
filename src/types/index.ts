@@ -79,6 +79,8 @@ export type Relic = Fragment;
 
 export type ProjectStatus = 'draft' | 'active' | 'review' | 'completed' | 'archived';
 
+export type ProjectWritingMode = 'single' | 'structured';
+
 export interface Milestone {
   id: string;
   title: string;
@@ -98,6 +100,7 @@ export interface Project {
   id: string;
   title: string;
   description: string;
+  mode?: ProjectWritingMode;
   status: ProjectStatus;
   progress: number;
   enableWordGoal?: boolean;

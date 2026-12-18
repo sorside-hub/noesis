@@ -65,6 +65,7 @@ interface ProjectSectionEditorProps {
   onToggleStatus: (projectId: string, sectionId: string) => void;
   onFlushSave: (projectId: string) => void;
   inlineMaster?: boolean;
+  isSingleMode?: boolean;
   isMobileSheet?: boolean;
   onDone?: () => void;
   onOpenQuickReference?: () => void;
@@ -82,6 +83,7 @@ export const ProjectSectionEditor: React.FC<ProjectSectionEditorProps> = ({
   onToggleStatus,
   onFlushSave,
   inlineMaster = false,
+  isSingleMode = false,
   isMobileSheet = false,
   onDone,
   onOpenQuickReference,
@@ -164,7 +166,7 @@ export const ProjectSectionEditor: React.FC<ProjectSectionEditorProps> = ({
         },
       }),
       Placeholder.configure({
-        placeholder: 'Mulai menulis draf, argumen, atau menyusun bahan ke bagian ini...',
+        placeholder: 'Mulai menulis draf, argumen, atau menyusun bahan di sini...',
       }),
     ],
     content: section.content || '<p></p>',
@@ -678,21 +680,23 @@ export const ProjectSectionEditor: React.FC<ProjectSectionEditorProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => onToggleStatus(projectId, section.id)}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors shrink-0 ${
-              isDone
-                ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400'
-                : 'border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#272422] text-[#6B635B] dark:text-[#A8A196] hover:border-[#9A3412]'
-            }`}
-          >
-            {isDone ? <CheckCircle2 size={12} /> : <Circle size={12} />}
-            <span>{isDone ? 'Selesai' : 'Draf'}</span>
-          </button>
+          {!isSingleMode && (
+            <button
+              type="button"
+              onClick={() => onToggleStatus(projectId, section.id)}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors shrink-0 ${
+                isDone
+                  ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400'
+                  : 'border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#272422] text-[#6B635B] dark:text-[#A8A196] hover:border-[#9A3412]'
+              }`}
+            >
+              {isDone ? <CheckCircle2 size={12} /> : <Circle size={12} />}
+              <span>{isDone ? 'Selesai' : 'Draf'}</span>
+            </button>
+          )}
 
-          {!isMobileSheet && (
-            <span className="text-[11px] font-mono text-[#9C9388] dark:text-[#736C62] inline-flex items-center gap-1 truncate">
+          {(!isMobileSheet || isSingleMode) && (
+            <span className="text-[11px] font-mono tabular-nums text-[#9C9388] dark:text-[#736C62] inline-flex items-center gap-1 truncate">
               <FileText size={11} />
               <span>{wordCount.toLocaleString()} kata</span>
             </span>
@@ -842,20 +846,24 @@ export const ProjectSectionEditor: React.FC<ProjectSectionEditorProps> = ({
             : 'noesis-editor-scroll flex-1 min-h-0 overflow-y-auto px-5 sm:px-8 lg:px-10 py-4 sm:py-6'
         }`}
       >
-        <div className={inlineMaster ? 'mb-2' : 'mb-3'}>
-          <input
-            type="text"
-            value={title}
-            onChange={handleTitleChange}
-            onBlur={handleTitleBlur}
-            placeholder="Judul Bagian / Bab..."
-            className={`w-full font-serif font-medium tracking-tight bg-transparent text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none placeholder:text-[#9C9388]/60 dark:placeholder:text-[#736C62]/60 border-none p-0 ${
-              inlineMaster ? 'text-xl sm:text-2xl' : 'text-xl sm:text-3xl'
-            }`}
-          />
-        </div>
+        {!isSingleMode && (
+          <>
+            <div className={inlineMaster ? 'mb-2' : 'mb-3'}>
+              <input
+                type="text"
+                value={title}
+                onChange={handleTitleChange}
+                onBlur={handleTitleBlur}
+                placeholder="Judul Bagian..."
+                className={`w-full font-serif font-medium tracking-tight bg-transparent text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none placeholder:text-[#9C9388]/60 dark:placeholder:text-[#736C62]/60 border-none p-0 ${
+                  inlineMaster ? 'text-xl sm:text-2xl' : 'text-xl sm:text-3xl'
+                }`}
+              />
+            </div>
 
-        <div className="h-px w-full bg-[#E8E2D8] dark:bg-[#2F2B28] mb-3 sm:mb-4" />
+            <div className="h-px w-full bg-[#E8E2D8] dark:bg-[#2F2B28] mb-3 sm:mb-4" />
+          </>
+        )}
 
         <EditorContent
           editor={editor}

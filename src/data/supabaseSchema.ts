@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS public.projects (
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE DEFAULT auth.uid(),
   title TEXT NOT NULL DEFAULT '',
   description TEXT DEFAULT '',
+  mode TEXT NOT NULL DEFAULT 'structured' CHECK (mode IN ('single', 'structured')),
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('draft', 'active', 'review', 'completed', 'archived')),
   progress INTEGER DEFAULT 0,
   enable_word_goal BOOLEAN DEFAULT false,
@@ -131,6 +132,7 @@ ALTER TABLE public.copilot_chats ADD COLUMN IF NOT EXISTS user_id UUID REFERENCE
 ALTER TABLE public.projects ADD COLUMN IF NOT EXISTS enable_word_goal BOOLEAN DEFAULT false;
 ALTER TABLE public.projects ADD COLUMN IF NOT EXISTS fragment_ids TEXT[] DEFAULT '{}';
 ALTER TABLE public.projects ADD COLUMN IF NOT EXISTS sections JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.projects ADD COLUMN IF NOT EXISTS mode TEXT DEFAULT 'structured';
 
 -- Perbarui CHECK constraint pada projects.status agar mendukung status 'draft'
 DO $$

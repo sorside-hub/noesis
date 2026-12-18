@@ -18,6 +18,9 @@ import {
   countProjectTotalWords,
   countWordsFromContent,
   getSortedProjectSections,
+  getProjectMode,
+  compileProjectMasterMarkdown,
+  compileProjectMasterPlainText,
   sectionHasWrittenContent,
   formatProjectDeadline,
 } from '../lib/projectMaster';
@@ -65,6 +68,12 @@ import {
   Minimize2,
   ArrowRightToLine,
   X,
+  MoreVertical,
+  Copy,
+  Download,
+  BookMarked,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 
 const STATUS_META: Record<
@@ -180,6 +189,9 @@ export const ProjectsPage: React.FC = () => {
   const [mobileDetailTab, setMobileDetailTab] = useState<'sections' | 'references' | 'master'>(
     'sections'
   );
+  const [mobileSingleTab, setMobileSingleTab] = useState<'write' | 'references'>('write');
+  const [isDesktopSingleRefCollapsed, setIsDesktopSingleRefCollapsed] = useState(false);
+  const [showSingleExportMenu, setShowSingleExportMenu] = useState(false);
   const [isMobileEditorOpen, setIsMobileEditorOpen] = useState(false);
   const [isMobileSplitRef, setIsMobileSplitRef] = useState(false);
   const [mobileSplitRatio, setMobileSplitRatio] = useState<'compact' | 'balanced'>('compact');
@@ -216,6 +228,7 @@ export const ProjectsPage: React.FC = () => {
   useBackOverlay(showOutlineModal, () => setShowOutlineModal(false), 'projects-outline-modal');
   useBackOverlay(Boolean(projectToDelete), () => setProjectToDelete(null), 'projects-delete-modal');
   useBackOverlay(showStatusMenu, () => setShowStatusMenu(false), 'projects-status-menu');
+  useBackOverlay(showSingleExportMenu, () => setShowSingleExportMenu(false), 'projects-single-export-menu');
   useBackOverlay(
     Boolean(desktopRefReaderKey),
     () => setDesktopRefReaderKey(null),
@@ -275,6 +288,9 @@ export const ProjectsPage: React.FC = () => {
     setDesktopLeftTab('sections');
     setDesktopRefReaderKey(null);
     setIsDesktopRefPinned(false);
+    setIsDesktopSingleRefCollapsed(false);
+    setShowSingleExportMenu(false);
+    setMobileSingleTab('write');
     setRefSearchQuery('');
     setMobileRefReaderKey(null);
     setMobileQuickRefReaderKey(null);
@@ -524,21 +540,34 @@ export const ProjectsPage: React.FC = () => {
   const handleInsertMaterialToActiveSection = (selected: ProjectSelectedMaterial) => {
     if (!activeProject) return;
     const htmlToInsert = buildInsertHtmlFromMaterial(selected);
+    const isSingle = getProjectMode(activeProject) === 'single';
 
     if (!activeSection) {
-      const newSecId = addProjectSection(activeProject.id, 'Bagian 1', htmlToInsert);
+      const newSecId = addProjectSection(
+        activeProject.id,
+        isSingle ? activeProject.title || 'Tulisan Utama' : 'Bagian 1',
+        htmlToInsert
+      );
       if (newSecId) setActiveSectionId(newSecId);
-      showTempNotice(`"${selected.item.title || 'Bahan'}" disisipkan ke Bagian 1.`);
+      showTempNotice(
+        `"${selected.item.title || 'Bahan'}" disisipkan ke ${isSingle ? 'tulisan' : 'Bagian 1'}.`
+      );
       return;
     }
 
-    // If editor canvas is currently active (Desktop studio split OR Mobile editor sheet), insert directly into Tiptap cursor
-    const isEditorMounted =
-      (detailMode === 'studio' && window.innerWidth >= 1024) || isMobileEditorOpen;
+    // If editor canvas is currently active, insert directly into Tiptap cursor
+    const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1024;
+    const isEditorMounted = isSingle
+      ? isDesktop || mobileSingleTab === 'write'
+      : (detailMode === 'studio' && isDesktop) || isMobileEditorOpen;
 
     if (isEditorMounted) {
       setInsertRequest({ nonce: Date.now(), html: htmlToInsert });
-      showTempNotice(`"${selected.item.title || 'Bahan'}" disisipkan ke "${activeSection.title}".`);
+      showTempNotice(
+        isSingle
+          ? `"${selected.item.title || 'Bahan'}" disisipkan ke tulisan.`
+          : `"${selected.item.title || 'Bahan'}" disisipkan ke "${activeSection.title}".`
+      );
     } else {
       const existing = (activeSection.content || '').trim();
       const base = existing === '<p></p>' ? '' : existing;
@@ -547,7 +576,11 @@ export const ProjectsPage: React.FC = () => {
       });
       flushProjectSave(activeProject.id);
       setMobileRefReaderKey(null);
-      showTempNotice(`"${selected.item.title || 'Bahan'}" disisipkan ke "${activeSection.title}".`);
+      showTempNotice(
+        isSingle
+          ? `"${selected.item.title || 'Bahan'}" disisipkan ke tulisan.`
+          : `"${selected.item.title || 'Bahan'}" disisipkan ke "${activeSection.title}".`
+      );
     }
   };
 
@@ -577,10 +610,52 @@ export const ProjectsPage: React.FC = () => {
   // ============================================================================
   if (activeProject) {
     const statusMeta = STATUS_META[activeProject.status] || STATUS_META.active;
+    const isSingleMode = getProjectMode(activeProject) === 'single';
     const totalSections = sortedSections.length;
     const doneSections = sortedSections.filter((s) => s.status === 'done').length;
     const totalLinkedCount = linkedNotes.length + linkedFragments.length;
     const totalWords = getProjectWords(activeProject);
+
+    const handleCopySinglePlainText = async () => {
+      flushProjectSave(activeProject.id);
+      setShowSingleExportMenu(false);
+      const text = compileProjectMasterPlainText(activeProject);
+      try {
+        await navigator.clipboard.writeText(text);
+        showTempNotice('Teks tulisan disalin ke clipboard.');
+      } catch {
+        showTempNotice('Gagal menyalin teks ke clipboard.');
+      }
+    };
+
+    const handleDownloadSingleMarkdown = () => {
+      flushProjectSave(activeProject.id);
+      setShowSingleExportMenu(false);
+      const md = compileProjectMasterMarkdown(activeProject);
+      const slug = (activeProject.title || 'noesis-tulisan')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${slug || 'tulisan'}.md`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showTempNotice('File Markdown berhasil diunduh.');
+    };
+
+    const handleSaveSingleToLibrary = () => {
+      flushProjectSave(activeProject.id);
+      setShowSingleExportMenu(false);
+      const noteId = saveProjectMasterCopyToLibrary(activeProject.id);
+      if (noteId) {
+        showTempNotice('Salinan tulisan disimpan ke Library.');
+      }
+    };
 
     // Legacy Milestone Migration Helper Card (only when a legacy project has milestones & 0 sections)
     const renderLegacyMilestoneBanner = () => {
@@ -634,7 +709,7 @@ export const ProjectsPage: React.FC = () => {
             type="text"
             value={newSectionTitle}
             onChange={(e) => setNewSectionTitle(e.target.value)}
-            placeholder="+ Tambah bagian atau bab..."
+            placeholder="+ Tambah bagian baru..."
             className="flex-1 min-w-0 text-xs px-2.5 py-2 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-[#FAF7F2] dark:bg-[#151413] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412] dark:focus:border-[#EA580C]"
           />
           <button
@@ -651,7 +726,7 @@ export const ProjectsPage: React.FC = () => {
         {sortedSections.length === 0 ? (
           <div className="py-6 text-center space-y-2">
             <p className="text-xs text-[#9C9388] dark:text-[#736C62]">
-              Belum ada bagian tulisan. Tambahkan bab/bagian pertamamu di atas.
+              Belum ada bagian tulisan. Tambahkan bagian pertamamu di atas.
             </p>
           </div>
         ) : (
@@ -946,6 +1021,150 @@ export const ProjectsPage: React.FC = () => {
       </div>
     );
 
+    // Shared Mobile Top Split-Screen Quick Reference Panel (used by both single & structured editors)
+    const renderMobileSplitRefPanel = () => (
+      <div
+        className={`${
+          mobileSplitRatio === 'compact'
+            ? 'h-[40%] min-h-[135px]'
+            : 'h-[52%] min-h-[180px]'
+        } shrink-0 flex flex-col border-b-2 border-[#D6CEBE] dark:border-[#443E3A] bg-[#F5EFEB] dark:bg-[#1E1C1A] overflow-hidden animate-in slide-in-from-top duration-150`}
+      >
+        <div className="px-2.5 py-1.5 border-b border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {mobileQuickRefMaterial ? (
+              <>
+                {allLinkedMaterials.length > 1 && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setMobileQuickRefReaderKey(null)}
+                    className="px-2 py-1 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#272422] text-[11px] font-medium text-[#221F1D] dark:text-[#EDE8E1] inline-flex items-center gap-1 shrink-0"
+                  >
+                    <ArrowLeft size={11} />
+                    <span>Daftar</span>
+                  </button>
+                )}
+                <span className="font-serif text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate">
+                  {mobileQuickRefMaterial.item.title || 'Tanpa Judul'}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="text-[11px] font-mono uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] truncate">
+                  Pilih Bahan ({totalLinkedCount})
+                </span>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setShowLinkPicker(true)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-dashed border-[#D6CEBE] dark:border-[#3A3531] text-[10px] font-medium text-[#6B635B] dark:text-[#A8A196] shrink-0"
+                >
+                  <Plus size={10} />
+                  <span>Tautkan</span>
+                </button>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() =>
+                setMobileSplitRatio((prev) =>
+                  prev === 'compact' ? 'balanced' : 'compact'
+                )
+              }
+              aria-label={
+                mobileSplitRatio === 'compact'
+                  ? 'Perbesar panel bahan'
+                  : 'Ringkaskan panel bahan'
+              }
+              className="p-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#272422] text-[#6B635B] dark:text-[#A8A196]"
+            >
+              {mobileSplitRatio === 'compact' ? (
+                <Maximize2 size={12} />
+              ) : (
+                <Minimize2 size={12} />
+              )}
+            </button>
+
+            {mobileQuickRefMaterial && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() =>
+                  handleInsertMaterialToActiveSection(mobileQuickRefMaterial)
+                }
+                title="Sisipkan isi bahan ini ke editor"
+                className="px-2 py-1 rounded-lg bg-[#9A3412] dark:bg-[#EA580C] text-white text-[11px] font-medium flex items-center gap-1"
+              >
+                <ArrowRightToLine size={11} />
+                <span>Sisipkan</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setIsMobileSplitRef(false);
+                setMobileQuickRefReaderKey(null);
+              }}
+              aria-label="Tutup panel bahan"
+              className="p-1.5 rounded-lg text-[#6B635B] dark:text-[#A8A196] hover:bg-[#E8E2D8]/60 dark:hover:bg-[#2F2B28]"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2.5 py-2 bg-[#FAF7F2]/80 dark:bg-[#151413]/80">
+          {mobileQuickRefMaterial ? (
+            <div className="space-y-1.5 px-0.5">
+              <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#E8E2D8]/60 dark:border-[#2F2B28]/60">
+                <span className="text-[10px] font-mono uppercase text-[#9C9388]">
+                  {mobileQuickRefMaterial.kind === 'fragment'
+                    ? `Fragment · ${mobileQuickRefMaterial.item.type}`
+                    : `Catatan · ${mobileQuickRefMaterial.item.type}`}
+                </span>
+              </div>
+
+              {mobileQuickRefMaterial.kind === 'note' ? (
+                mobileQuickRefMaterial.item.content &&
+                mobileQuickRefMaterial.item.content.replace(/<[^>]*>/g, '').trim().length >
+                  0 ? (
+                  <div
+                    className="tiptap text-[13px] leading-relaxed text-[#221F1D] dark:text-[#EDE8E1]"
+                    dangerouslySetInnerHTML={{
+                      __html: mobileQuickRefMaterial.item.content,
+                    }}
+                  />
+                ) : (
+                  <p className="text-xs italic text-[#9C9388]">Catatan ini masih kosong.</p>
+                )
+              ) : mobileQuickRefMaterial.item.content ? (
+                <div className="text-[13px] leading-relaxed text-[#221F1D] dark:text-[#EDE8E1] whitespace-pre-wrap">
+                  {mobileQuickRefMaterial.item.content}
+                </div>
+              ) : (
+                <p className="text-xs italic text-[#9C9388]">Fragment ini masih kosong.</p>
+              )}
+            </div>
+          ) : (
+            renderReferencesList(
+              (kind, id) => setMobileQuickRefReaderKey({ kind, id }),
+              true,
+              false,
+              false,
+              'mobile-quick'
+            )
+          )}
+        </div>
+      </div>
+    );
+
     return (
       <div className="flex-1 flex flex-col h-full overflow-hidden bg-[#FAF7F2] dark:bg-[#151413] relative">
         {/* Toast Notice */}
@@ -1015,6 +1234,10 @@ export const ProjectsPage: React.FC = () => {
                   )}
                 </div>
 
+                <span className="hidden sm:inline-flex items-center text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border border-[#E8E2D8] dark:border-[#2F2B28] bg-white/70 dark:bg-[#1E1C1A] text-[#6B635B] dark:text-[#A8A196] shrink-0">
+                  {isSingleMode ? 'Tunggal' : 'Multi-Bagian'}
+                </span>
+
                 {activeProject.deadline && (
                   <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-mono text-[#9C9388] truncate">
                     <Calendar size={11} />
@@ -1024,39 +1247,113 @@ export const ProjectsPage: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                {/* Desktop Studio vs Master Toggle */}
-                <div className="hidden lg:flex items-center p-0.5 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      flushProjectSave(activeProject.id);
-                      setDetailMode('studio');
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors flex items-center gap-1 ${
-                      detailMode === 'studio'
-                        ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
-                        : 'text-[#6B635B] dark:text-[#A8A196]'
-                    }`}
-                  >
-                    <PenLine size={12} />
-                    <span>Studio</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      flushProjectSave(activeProject.id);
-                      setDetailMode('master');
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors flex items-center gap-1 ${
-                      detailMode === 'master'
-                        ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
-                        : 'text-[#6B635B] dark:text-[#A8A196]'
-                    }`}
-                  >
-                    <FileText size={12} />
-                    <span>Master Utuh</span>
-                  </button>
-                </div>
+                {isSingleMode ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setIsDesktopSingleRefCollapsed((prev) => !prev)}
+                      className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#1E1C1A] text-xs font-medium text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] transition-colors"
+                      title={
+                        isDesktopSingleRefCollapsed
+                          ? 'Tampilkan panel bahan'
+                          : 'Fokus menulis (sembunyikan panel bahan)'
+                      }
+                    >
+                      {isDesktopSingleRefCollapsed ? (
+                        <PanelLeftOpen size={13} />
+                      ) : (
+                        <PanelLeftClose size={13} />
+                      )}
+                      <span>
+                        {isDesktopSingleRefCollapsed
+                          ? `Bahan (${totalLinkedCount})`
+                          : 'Sembunyikan Bahan'}
+                      </span>
+                    </button>
+
+                    {/* Export Menu for Single Mode */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setShowSingleExportMenu((prev) => !prev)}
+                        aria-label="Ekspor atau simpan tulisan"
+                        title="Ekspor / Simpan ke Library"
+                        className="p-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#1E1C1A] text-[#6B635B] dark:text-[#A8A196] hover:text-[#221F1D] dark:hover:text-[#EDE8E1] transition-colors"
+                      >
+                        <MoreVertical size={14} />
+                      </button>
+
+                      {showSingleExportMenu && (
+                        <>
+                          <div
+                            className="fixed inset-0 z-30"
+                            onClick={() => setShowSingleExportMenu(false)}
+                          />
+                          <div className="absolute right-0 top-full mt-1 w-48 bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] rounded-xl shadow-lg py-1 z-40">
+                            <button
+                              type="button"
+                              onClick={handleCopySinglePlainText}
+                              className="w-full text-left px-3 py-2 text-xs text-[#221F1D] dark:text-[#EDE8E1] hover:bg-[#FAF7F2] dark:hover:bg-[#272422] flex items-center gap-2"
+                            >
+                              <Copy size={13} className="text-[#9A3412] dark:text-[#EA580C]" />
+                              <span>Salin Teks</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleDownloadSingleMarkdown}
+                              className="w-full text-left px-3 py-2 text-xs text-[#221F1D] dark:text-[#EDE8E1] hover:bg-[#FAF7F2] dark:hover:bg-[#272422] flex items-center gap-2"
+                            >
+                              <Download size={13} className="text-[#9A3412] dark:text-[#EA580C]" />
+                              <span>Unduh Markdown (.md)</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSaveSingleToLibrary}
+                              className="w-full text-left px-3 py-2 text-xs text-[#221F1D] dark:text-[#EDE8E1] hover:bg-[#FAF7F2] dark:hover:bg-[#272422] flex items-center gap-2"
+                            >
+                              <BookMarked size={13} className="text-[#9A3412] dark:text-[#EA580C]" />
+                              <span>Simpan ke Library</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  /* Desktop Studio vs Master Toggle */
+                  <div className="hidden lg:flex items-center p-0.5 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        flushProjectSave(activeProject.id);
+                        setDetailMode('studio');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors flex items-center gap-1 ${
+                        detailMode === 'studio'
+                          ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
+                          : 'text-[#6B635B] dark:text-[#A8A196]'
+                      }`}
+                    >
+                      <PenLine size={12} />
+                      <span>Studio</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        flushProjectSave(activeProject.id);
+                        setDetailMode('master');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors flex items-center gap-1 ${
+                        detailMode === 'master'
+                          ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
+                          : 'text-[#6B635B] dark:text-[#A8A196]'
+                      }`}
+                    >
+                      <FileText size={12} />
+                      <span>Master Utuh</span>
+                    </button>
+                  </div>
+                )}
 
                 <button
                   type="button"
@@ -1089,7 +1386,7 @@ export const ProjectsPage: React.FC = () => {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-mono text-[#6B635B] dark:text-[#A8A196] shrink-0">
+              <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-mono tabular-nums text-[#6B635B] dark:text-[#A8A196] shrink-0">
                 {activeProject.deadline && (
                   <span className="sm:hidden inline-flex items-center gap-1 text-[#9C9388]">
                     <Calendar size={11} />
@@ -1099,7 +1396,11 @@ export const ProjectsPage: React.FC = () => {
                 <span className="inline-flex items-center gap-1 text-[#9A3412] dark:text-[#EA580C]">
                   <span>{totalWords.toLocaleString()} kata</span>
                 </span>
-                <span>Progres {activeProject.progress}%</span>
+                {isSingleMode ? (
+                  <span>{totalLinkedCount} bahan</span>
+                ) : (
+                  <span>Progres {activeProject.progress}%</span>
+                )}
               </div>
             </div>
           </div>
@@ -1108,7 +1409,82 @@ export const ProjectsPage: React.FC = () => {
         {/* ====================================================================
             DESKTOP BODY (lg+)
             ==================================================================== */}
-        {detailMode === 'master' ? (
+        {isSingleMode ? (
+          <div className="hidden lg:flex flex-1 min-h-0 max-w-7xl w-full mx-auto px-6 lg:px-8 py-4 gap-4 xl:gap-5">
+            {!isDesktopSingleRefCollapsed && (
+              <div className="w-[330px] xl:w-[370px] shrink-0 flex flex-col min-h-0 gap-3">
+                <SupabaseProjectsBanner />
+                {desktopRefReaderMaterial ? (
+                  <div className="flex-1 min-h-0">
+                    <ProjectMaterialReader
+                      selected={desktopRefReaderMaterial}
+                      compact
+                      onBack={() => setDesktopRefReaderKey(null)}
+                      backLabel="Daftar Bahan"
+                      onInsertToSection={handleInsertMaterialToActiveSection}
+                      onEdit={handleEditMaterialInOrigin}
+                      autoEditNoteRequest={autoEditNoteRequest}
+                      onConsumeAutoEditRequest={() => setAutoEditNoteRequest(null)}
+                      onUnlink={(kind, id) => {
+                        unlinkItemFromProject(activeProject.id, kind, id);
+                        setDesktopRefReaderKey(null);
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+                    {renderReferencesList(
+                      (kind, id) => setDesktopRefReaderKey({ kind, id }),
+                      false,
+                      true,
+                      true,
+                      'desktop'
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex-1 min-w-0 min-h-0">
+              {activeSection ? (
+                <ProjectSectionEditor
+                  projectId={activeProject.id}
+                  section={activeSection}
+                  isSingleMode
+                  onUpdateSection={updateProjectSection}
+                  onToggleStatus={toggleProjectSectionStatus}
+                  onFlushSave={flushProjectSave}
+                  insertRequest={insertRequest}
+                  projectTitle={activeProject.title}
+                />
+              ) : (
+                <div className="h-full flex flex-col items-center justify-center text-center p-8 rounded-2xl bg-white/70 dark:bg-[#1E1C1A]/60 border border-dashed border-[#D6CEBE] dark:border-[#332F2C] space-y-3">
+                  <PenLine size={24} className="text-[#9A3412] dark:text-[#EA580C]" />
+                  <h3 className="font-serif text-lg font-medium text-[#221F1D] dark:text-[#EDE8E1]">
+                    Siap Mulai Menulis
+                  </h3>
+                  <p className="text-xs text-[#6B635B] dark:text-[#A8A196] max-w-sm leading-relaxed">
+                    Mulai susun tulisanmu langsung di kanvas editor Noesis bersama bahan yang tertaut.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const newId = addProjectSection(
+                        activeProject.id,
+                        activeProject.title || 'Tulisan Utama'
+                      );
+                      if (newId) setActiveSectionId(newId);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[#9A3412] dark:bg-[#EA580C] text-white text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    <Plus size={14} />
+                    <span>Mulai Menulis</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : detailMode === 'master' ? (
           <div className="hidden lg:flex flex-1 min-h-0 flex-col">
             <ProjectMasterView
               project={activeProject}
@@ -1244,7 +1620,7 @@ export const ProjectsPage: React.FC = () => {
                     Siap Mulai Menulis
                   </h3>
                   <p className="text-xs text-[#6B635B] dark:text-[#A8A196] max-w-sm leading-relaxed">
-                    Tambahkan bagian atau bab pertama untuk menyusun tulisanmu di atas kanvas editor Noesis.
+                    Tambahkan bagian pertama untuk menyusun tulisanmu di atas kanvas editor Noesis.
                   </p>
                   <button
                     type="button"
@@ -1291,251 +1667,223 @@ export const ProjectsPage: React.FC = () => {
         {/* ====================================================================
             MOBILE BODY (< lg) — Maximized Vertical & Horizontal Padding
             ==================================================================== */}
-        <div className="lg:hidden flex-1 flex flex-col min-h-0">
-          {/* Compact 3-Tab Switcher on Mobile */}
-          <div className="px-2.5 pt-2 pb-1 shrink-0">
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28]">
-              <button
-                type="button"
-                onClick={() => setMobileDetailTab('sections')}
-                className={`py-1.5 px-1.5 rounded-lg text-xs font-medium transition-colors truncate ${
-                  mobileDetailTab === 'sections'
-                    ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
-                    : 'text-[#6B635B] dark:text-[#A8A196]'
-                }`}
-              >
-                Susunan ({totalSections})
-              </button>
-              <button
-                type="button"
-                onClick={() => setMobileDetailTab('references')}
-                className={`py-1.5 px-1.5 rounded-lg text-xs font-medium transition-colors truncate ${
-                  mobileDetailTab === 'references'
-                    ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
-                    : 'text-[#6B635B] dark:text-[#A8A196]'
-                }`}
-              >
-                Referensi ({totalLinkedCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  flushProjectSave(activeProject.id);
-                  setMobileDetailTab('master');
-                }}
-                className={`py-1.5 px-1.5 rounded-lg text-xs font-medium transition-colors truncate ${
-                  mobileDetailTab === 'master'
-                    ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
-                    : 'text-[#6B635B] dark:text-[#A8A196]'
-                }`}
-              >
-                Master Utuh
-              </button>
+        {isSingleMode ? (
+          <div className="lg:hidden flex-1 flex flex-col min-h-0">
+            {/* Compact 2-Tab Switcher for Single Mode */}
+            <div className="px-2.5 pt-2 pb-1 shrink-0">
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28]">
+                <button
+                  type="button"
+                  onClick={() => setMobileSingleTab('write')}
+                  className={`py-1.5 px-2 rounded-lg text-xs font-medium transition-colors truncate ${
+                    mobileSingleTab === 'write'
+                      ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
+                      : 'text-[#6B635B] dark:text-[#A8A196]'
+                  }`}
+                >
+                  Tulis
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    flushProjectSave(activeProject.id);
+                    setIsMobileSplitRef(false);
+                    setMobileSingleTab('references');
+                  }}
+                  className={`py-1.5 px-2 rounded-lg text-xs font-medium transition-colors truncate ${
+                    mobileSingleTab === 'references'
+                      ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
+                      : 'text-[#6B635B] dark:text-[#A8A196]'
+                  }`}
+                >
+                  Bahan ({totalLinkedCount})
+                </button>
+              </div>
             </div>
-          </div>
 
-          {mobileDetailTab === 'master' ? (
-            <ProjectMasterView
-              project={activeProject}
-              onUpdateSection={updateProjectSection}
-              onToggleSectionStatus={toggleProjectSectionStatus}
-              onFlushSave={flushProjectSave}
-              onSaveCopyToLibrary={() => saveProjectMasterCopyToLibrary(activeProject.id)}
-              onOpenLibraryNote={(noteId) => {
-                setActiveNoteId(noteId);
-                setActiveView('editor');
-              }}
-              onAddFirstSection={() => {
-                const newId = addProjectSection(activeProject.id, 'Bagian 1');
-                if (newId) setActiveSectionId(newId);
-                setMobileDetailTab('sections');
-                setIsMobileEditorOpen(true);
-              }}
-            />
-          ) : (
-            <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2.5">
-              <SupabaseProjectsBanner />
-
-              {mobileDetailTab === 'sections' ? (
-                <>
-                  {/* Compact Progress Card */}
-                  <div className="bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] rounded-xl p-3 space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] font-mono text-[#6B635B] dark:text-[#A8A196]">
-                      <span>Progres Bagian</span>
-                      <span className="font-medium text-[#221F1D] dark:text-[#EDE8E1]">
-                        {doneSections}/{totalSections} ({activeProject.progress}%)
-                      </span>
-                    </div>
-                    <div className="w-full bg-[#F5EFEB] dark:bg-[#272422] h-2 rounded-full overflow-hidden">
-                      <div
-                        className="bg-[#9A3412] dark:bg-[#EA580C] h-full transition-all duration-300"
-                        style={{ width: `${activeProject.progress}%` }}
-                      />
-                    </div>
+            {mobileSingleTab === 'write' ? (
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                {projectsTableMissing && (
+                  <div className="px-2.5 pt-1 shrink-0">
+                    <SupabaseProjectsBanner />
                   </div>
+                )}
 
-                  {renderSectionsList('mobile')}
-                </>
-              ) : (
-                renderReferencesList(
+                {isMobileSplitRef && renderMobileSplitRefPanel()}
+
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  {activeSection ? (
+                    <ProjectSectionEditor
+                      projectId={activeProject.id}
+                      section={activeSection}
+                      isSingleMode
+                      isMobileSheet
+                      onUpdateSection={updateProjectSection}
+                      onToggleStatus={toggleProjectSectionStatus}
+                      onFlushSave={flushProjectSave}
+                      linkedReferencesCount={totalLinkedCount}
+                      isQuickReferenceOpen={isMobileSplitRef}
+                      onOpenQuickReference={() => {
+                        if (isMobileSplitRef) {
+                          setIsMobileSplitRef(false);
+                          setMobileQuickRefReaderKey(null);
+                        } else {
+                          setRefSearchQuery('');
+                          if (allLinkedMaterials.length === 1) {
+                            setMobileQuickRefReaderKey({
+                              kind: allLinkedMaterials[0].kind,
+                              id: allLinkedMaterials[0].item.id,
+                            });
+                          } else {
+                            setMobileQuickRefReaderKey(null);
+                          }
+                          setIsMobileSplitRef(true);
+                        }
+                      }}
+                      insertRequest={insertRequest}
+                      projectTitle={activeProject.title}
+                    />
+                  ) : (
+                    <div className="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-3">
+                      <PenLine size={22} className="text-[#9A3412] dark:text-[#EA580C]" />
+                      <h3 className="font-serif text-base font-medium text-[#221F1D] dark:text-[#EDE8E1]">
+                        Siap Mulai Menulis
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const newId = addProjectSection(
+                            activeProject.id,
+                            activeProject.title || 'Tulisan Utama'
+                          );
+                          if (newId) setActiveSectionId(newId);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-[#9A3412] dark:bg-[#EA580C] text-white text-xs font-medium inline-flex items-center gap-1.5"
+                      >
+                        <Plus size={14} />
+                        <span>Mulai Menulis</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2.5">
+                <SupabaseProjectsBanner />
+                {renderReferencesList(
                   (kind, id) => setMobileRefReaderKey({ kind, id }),
                   true,
                   true,
                   true,
                   'mobile-tab'
-                )
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* MOBILE FULLSCREEN SECTION EDITOR + LIST-FIRST TOP-BOTTOM SPLIT REFERENCE */}
-        {isMobileEditorOpen && activeSection && (
-          <div className="lg:hidden fixed top-0 left-0 right-0 h-[var(--noesis-vv-height,100dvh)] z-40 bg-[#FAF7F2] dark:bg-[#151413] flex flex-col overflow-hidden">
-            {isMobileSplitRef && (
-              <div
-                className={`${
-                  mobileSplitRatio === 'compact'
-                    ? 'h-[40%] min-h-[135px]'
-                    : 'h-[52%] min-h-[180px]'
-                } shrink-0 flex flex-col border-b-2 border-[#D6CEBE] dark:border-[#443E3A] bg-[#F5EFEB] dark:bg-[#1E1C1A] overflow-hidden animate-in slide-in-from-top duration-150`}
-              >
-                {/* Clean Top Bar: Reading vs Browsing List */}
-                <div className="px-2.5 py-1.5 border-b border-[#E8E2D8] dark:border-[#2F2B28] flex items-center justify-between gap-2 shrink-0">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {mobileQuickRefMaterial ? (
-                      <>
-                        {allLinkedMaterials.length > 1 && (
-                          <button
-                            type="button"
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => setMobileQuickRefReaderKey(null)}
-                            className="px-2 py-1 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#272422] text-[11px] font-medium text-[#221F1D] dark:text-[#EDE8E1] inline-flex items-center gap-1 shrink-0"
-                          >
-                            <ArrowLeft size={11} />
-                            <span>Daftar</span>
-                          </button>
-                        )}
-                        <span className="font-serif text-xs font-medium text-[#221F1D] dark:text-[#EDE8E1] truncate">
-                          {mobileQuickRefMaterial.item.title || 'Tanpa Judul'}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="text-[11px] font-mono uppercase tracking-wider text-[#9A3412] dark:text-[#EA580C] truncate">
-                          Pilih Bahan ({totalLinkedCount})
-                        </span>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => setShowLinkPicker(true)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-dashed border-[#D6CEBE] dark:border-[#3A3531] text-[10px] font-medium text-[#6B635B] dark:text-[#A8A196] shrink-0"
-                        >
-                          <Plus size={10} />
-                          <span>Tautkan</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() =>
-                        setMobileSplitRatio((prev) =>
-                          prev === 'compact' ? 'balanced' : 'compact'
-                        )
-                      }
-                      aria-label={
-                        mobileSplitRatio === 'compact'
-                          ? 'Perbesar panel bahan'
-                          : 'Ringkaskan panel bahan'
-                      }
-                      className="p-1.5 rounded-lg border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#272422] text-[#6B635B] dark:text-[#A8A196]"
-                    >
-                      {mobileSplitRatio === 'compact' ? (
-                        <Maximize2 size={12} />
-                      ) : (
-                        <Minimize2 size={12} />
-                      )}
-                    </button>
-
-                    {mobileQuickRefMaterial && (
-                      <button
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() =>
-                          handleInsertMaterialToActiveSection(mobileQuickRefMaterial)
-                        }
-                        title="Sisipkan isi bahan ini ke editor"
-                        className="px-2 py-1 rounded-lg bg-[#9A3412] dark:bg-[#EA580C] text-white text-[11px] font-medium flex items-center gap-1"
-                      >
-                        <ArrowRightToLine size={11} />
-                        <span>Sisipkan</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        setIsMobileSplitRef(false);
-                        setMobileQuickRefReaderKey(null);
-                      }}
-                      aria-label="Tutup panel bahan"
-                      className="p-1.5 rounded-lg text-[#6B635B] dark:text-[#A8A196] hover:bg-[#E8E2D8]/60 dark:hover:bg-[#2F2B28]"
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Top Panel Body: Reading Content OR Searchable Vertical List */}
-                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2.5 py-2 bg-[#FAF7F2]/80 dark:bg-[#151413]/80">
-                  {mobileQuickRefMaterial ? (
-                    <div className="space-y-1.5 px-0.5">
-                      <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#E8E2D8]/60 dark:border-[#2F2B28]/60">
-                        <span className="text-[10px] font-mono uppercase text-[#9C9388]">
-                          {mobileQuickRefMaterial.kind === 'fragment'
-                            ? `Fragment · ${mobileQuickRefMaterial.item.type}`
-                            : `Catatan · ${mobileQuickRefMaterial.item.type}`}
-                        </span>
-                      </div>
-
-                      {mobileQuickRefMaterial.kind === 'note' ? (
-                        mobileQuickRefMaterial.item.content &&
-                        mobileQuickRefMaterial.item.content.replace(/<[^>]*>/g, '').trim().length >
-                          0 ? (
-                          <div
-                            className="tiptap text-[13px] leading-relaxed text-[#221F1D] dark:text-[#EDE8E1]"
-                            dangerouslySetInnerHTML={{
-                              __html: mobileQuickRefMaterial.item.content,
-                            }}
-                          />
-                        ) : (
-                          <p className="text-xs italic text-[#9C9388]">Catatan ini masih kosong.</p>
-                        )
-                      ) : mobileQuickRefMaterial.item.content ? (
-                        <div className="text-[13px] leading-relaxed text-[#221F1D] dark:text-[#EDE8E1] whitespace-pre-wrap">
-                          {mobileQuickRefMaterial.item.content}
-                        </div>
-                      ) : (
-                        <p className="text-xs italic text-[#9C9388]">Fragment ini masih kosong.</p>
-                      )}
-                    </div>
-                  ) : (
-                    renderReferencesList(
-                      (kind, id) => setMobileQuickRefReaderKey({ kind, id }),
-                      true,
-                      false,
-                      false,
-                      'mobile-quick'
-                    )
-                  )}
-                </div>
+                )}
               </div>
             )}
+          </div>
+        ) : (
+          <div className="lg:hidden flex-1 flex flex-col min-h-0">
+            {/* Compact 3-Tab Switcher on Mobile */}
+            <div className="px-2.5 pt-2 pb-1 shrink-0">
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F5EFEB] dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28]">
+                <button
+                  type="button"
+                  onClick={() => setMobileDetailTab('sections')}
+                  className={`py-1.5 px-1.5 rounded-lg text-xs font-medium transition-colors truncate ${
+                    mobileDetailTab === 'sections'
+                      ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
+                      : 'text-[#6B635B] dark:text-[#A8A196]'
+                  }`}
+                >
+                  Susunan ({totalSections})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileDetailTab('references')}
+                  className={`py-1.5 px-1.5 rounded-lg text-xs font-medium transition-colors truncate ${
+                    mobileDetailTab === 'references'
+                      ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
+                      : 'text-[#6B635B] dark:text-[#A8A196]'
+                  }`}
+                >
+                  Referensi ({totalLinkedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    flushProjectSave(activeProject.id);
+                    setMobileDetailTab('master');
+                  }}
+                  className={`py-1.5 px-1.5 rounded-lg text-xs font-medium transition-colors truncate ${
+                    mobileDetailTab === 'master'
+                      ? 'bg-white dark:bg-[#272422] text-[#9A3412] dark:text-[#EA580C] shadow-2xs'
+                      : 'text-[#6B635B] dark:text-[#A8A196]'
+                  }`}
+                >
+                  Master Utuh
+                </button>
+              </div>
+            </div>
+
+            {mobileDetailTab === 'master' ? (
+              <ProjectMasterView
+                project={activeProject}
+                onUpdateSection={updateProjectSection}
+                onToggleSectionStatus={toggleProjectSectionStatus}
+                onFlushSave={flushProjectSave}
+                onSaveCopyToLibrary={() => saveProjectMasterCopyToLibrary(activeProject.id)}
+                onOpenLibraryNote={(noteId) => {
+                  setActiveNoteId(noteId);
+                  setActiveView('editor');
+                }}
+                onAddFirstSection={() => {
+                  const newId = addProjectSection(activeProject.id, 'Bagian 1');
+                  if (newId) setActiveSectionId(newId);
+                  setMobileDetailTab('sections');
+                  setIsMobileEditorOpen(true);
+                }}
+              />
+            ) : (
+              <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2.5">
+                <SupabaseProjectsBanner />
+
+                {mobileDetailTab === 'sections' ? (
+                  <>
+                    {/* Compact Progress Card */}
+                    <div className="bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] rounded-xl p-3 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-mono text-[#6B635B] dark:text-[#A8A196]">
+                        <span>Progres Bagian</span>
+                        <span className="font-medium text-[#221F1D] dark:text-[#EDE8E1]">
+                          {doneSections}/{totalSections} ({activeProject.progress}%)
+                        </span>
+                      </div>
+                      <div className="w-full bg-[#F5EFEB] dark:bg-[#272422] h-2 rounded-full overflow-hidden">
+                        <div
+                          className="bg-[#9A3412] dark:bg-[#EA580C] h-full transition-all duration-300"
+                          style={{ width: `${activeProject.progress}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {renderSectionsList('mobile')}
+                  </>
+                ) : (
+                  renderReferencesList(
+                    (kind, id) => setMobileRefReaderKey({ kind, id }),
+                    true,
+                    true,
+                    true,
+                    'mobile-tab'
+                  )
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* MOBILE FULLSCREEN SECTION EDITOR + LIST-FIRST TOP-BOTTOM SPLIT REFERENCE */}
+        {!isSingleMode && isMobileEditorOpen && activeSection && (
+          <div className="lg:hidden fixed top-0 left-0 right-0 h-[var(--noesis-vv-height,100dvh)] z-40 bg-[#FAF7F2] dark:bg-[#151413] flex flex-col overflow-hidden">
+            {isMobileSplitRef && renderMobileSplitRefPanel()}
 
             <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
               <ProjectSectionEditor
@@ -1616,8 +1964,13 @@ export const ProjectsPage: React.FC = () => {
               title: data.title,
               description: data.description,
               status: data.status,
+              mode: data.mode,
               deadline: data.deadline || undefined,
             });
+            if (data.mode === 'single') {
+              setDetailMode('studio');
+              setMobileSingleTab('write');
+            }
             setEditingProject(null);
           }}
         />
@@ -1651,7 +2004,7 @@ export const ProjectsPage: React.FC = () => {
           isOpen={Boolean(projectToDelete)}
           itemType="project"
           title="Hapus Project Ini?"
-          message={`Project “${projectToDelete?.title || ''}” beserta draf bagian di dalamnya akan dihapus. Catatan dan Fragments yang tertaut tetap aman di Library & Fragments.`}
+          message={`Project “${projectToDelete?.title || ''}” beserta isi tulisan di dalamnya akan dihapus. Catatan dan Fragments yang tertaut tetap aman di Library & Fragments.`}
           confirmText="Ya, Hapus Project"
           onClose={() => setProjectToDelete(null)}
           onConfirm={() => {
@@ -1686,7 +2039,7 @@ export const ProjectsPage: React.FC = () => {
               Projects
             </h1>
             <p className="text-xs sm:text-sm text-[#6B635B] dark:text-[#A8A196] mt-0.5 max-w-xl leading-relaxed">
-              Rakit catatan & fragments menjadi tulisan utuh per bagian, lalu himpun hasil finalnya di Katalog Karya.
+              Rakit catatan & fragments menjadi artikel, esai, laporan, hingga tulisan panjang — lalu himpun hasil finalnya di Katalog Karya.
             </p>
           </div>
 
@@ -1783,13 +2136,14 @@ export const ProjectsPage: React.FC = () => {
                 Belum Ada Karya Selesai
               </h2>
               <p className="text-xs sm:text-sm text-[#6B635B] dark:text-[#A8A196] max-w-md mx-auto leading-relaxed">
-                Tandai project sebagai <strong>Selesai</strong> di Studio Kerja jika naskahmu sudah rampung — karya final akan otomatis tersusun di sini.
+                Tandai project sebagai <strong>Selesai</strong> di Studio Kerja jika tulisanmu sudah rampung — karya final akan otomatis tersusun di sini.
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
               {catalogProjects.map((proj) => {
                 const meta = STATUS_META[proj.status] || STATUS_META.active;
+                const projMode = getProjectMode(proj);
                 const sorted = getSortedProjectSections(proj);
                 const totalWords = getProjectWords(proj);
                 const firstFilled = sorted.find((s) => sectionHasWrittenContent(s));
@@ -1800,26 +2154,43 @@ export const ProjectsPage: React.FC = () => {
                 return (
                   <div
                     key={proj.id}
-                    onClick={() => openProjectInMode(proj.id, 'master', 'catalog')}
+                    onClick={() =>
+                      openProjectInMode(
+                        proj.id,
+                        projMode === 'single' ? 'studio' : 'master',
+                        'catalog'
+                      )
+                    }
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        openProjectInMode(proj.id, 'master', 'catalog');
+                        openProjectInMode(
+                          proj.id,
+                          projMode === 'single' ? 'studio' : 'master',
+                          'catalog'
+                        );
                       }
                     }}
                     className="group p-3.5 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#1E1C1A] border border-[#E8E2D8] dark:border-[#2F2B28] hover:border-[#9A3412]/60 dark:hover:border-[#EA580C]/60 shadow-xs transition-all cursor-pointer flex flex-col justify-between gap-3"
                   >
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border ${meta.badgeClass}`}
-                        >
-                          {meta.label}
-                        </span>
-                        <span className="text-[11px] font-mono text-[#9C9388]">
-                          {sorted.length} bagian · {totalWords.toLocaleString()} kata
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border ${meta.badgeClass}`}
+                          >
+                            {meta.label}
+                          </span>
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                            {projMode === 'single' ? 'Tunggal' : 'Multi-Bagian'}
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-mono tabular-nums text-[#9C9388]">
+                          {projMode === 'single'
+                            ? `${totalWords.toLocaleString()} kata`
+                            : `${sorted.length} bagian · ${totalWords.toLocaleString()} kata`}
                         </span>
                       </div>
 
@@ -1850,7 +2221,7 @@ export const ProjectsPage: React.FC = () => {
                         })}
                       </span>
                       <span className="font-medium flex items-center gap-1">
-                        <span>Baca Master Utuh</span>
+                        <span>{projMode === 'single' ? 'Buka Tulisan' : 'Baca Master Utuh'}</span>
                         <ChevronRight size={12} />
                       </span>
                     </div>
@@ -1869,7 +2240,7 @@ export const ProjectsPage: React.FC = () => {
               Belum Ada Project
             </h2>
             <p className="text-xs sm:text-sm text-[#6B635B] dark:text-[#A8A196] max-w-md mx-auto leading-relaxed">
-              Buat project untuk menulis karya, menyusun laporan/skripsi per bab, atau merakit catatan & fragments menjadi dokumen utuh.
+              Buat project untuk menulis artikel/esai tunggal, menyusun laporan atau buku per bagian, dan merakit catatan & fragments menjadi tulisan utuh.
             </p>
             <button
               type="button"
@@ -1889,6 +2260,7 @@ export const ProjectsPage: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
             {filteredStudioProjects.map((proj) => {
               const meta = STATUS_META[proj.status] || STATUS_META.active;
+              const projMode = getProjectMode(proj);
               const activeNoteSet = new Set(notes.filter((n) => !n.archived).map((n) => n.id));
               const activeFragSet = new Set(fragments.map((f) => f.id));
               const noteCount = (proj.noteIds || []).filter((id) => activeNoteSet.has(id)).length;
@@ -1916,11 +2288,16 @@ export const ProjectsPage: React.FC = () => {
                 >
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border ${meta.badgeClass}`}
-                      >
-                        {meta.label}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border ${meta.badgeClass}`}
+                        >
+                          {meta.label}
+                        </span>
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-[#9C9388] dark:text-[#736C62]">
+                          {projMode === 'single' ? 'Tunggal' : 'Multi-Bagian'}
+                        </span>
+                      </div>
                       {proj.deadline && (
                         <span className="text-[11px] text-[#9C9388] font-mono flex items-center gap-1 truncate">
                           <Calendar size={11} />
@@ -1942,28 +2319,30 @@ export const ProjectsPage: React.FC = () => {
                   </div>
 
                   <div className="space-y-2.5 pt-2 border-t border-[#E8E2D8]/60 dark:border-[#2F2B28]/60">
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px] font-mono text-[#6B635B] dark:text-[#A8A196]">
-                        <span>
-                          {totalSecs > 0
-                            ? `${doneSecs}/${totalSecs} bagian selesai`
-                            : totalMs > 0
-                            ? `${doneMs}/${totalMs} langkah lama`
-                            : 'Belum ada bagian'}
-                        </span>
-                        <span className="font-semibold text-[#221F1D] dark:text-[#EDE8E1]">
-                          {proj.progress}%
-                        </span>
+                    {projMode === 'structured' && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] font-mono text-[#6B635B] dark:text-[#A8A196]">
+                          <span>
+                            {totalSecs > 0
+                              ? `${doneSecs}/${totalSecs} bagian selesai`
+                              : totalMs > 0
+                              ? `${doneMs}/${totalMs} langkah lama`
+                              : 'Belum ada bagian'}
+                          </span>
+                          <span className="font-semibold text-[#221F1D] dark:text-[#EDE8E1] tabular-nums">
+                            {proj.progress}%
+                          </span>
+                        </div>
+                        <div className="w-full bg-[#F5EFEB] dark:bg-[#272422] h-1.5 rounded-full overflow-hidden">
+                          <div
+                            className="bg-[#9A3412] dark:bg-[#EA580C] h-full transition-all duration-300"
+                            style={{ width: `${proj.progress}%` }}
+                          />
+                        </div>
                       </div>
-                      <div className="w-full bg-[#F5EFEB] dark:bg-[#272422] h-1.5 rounded-full overflow-hidden">
-                        <div
-                          className="bg-[#9A3412] dark:bg-[#EA580C] h-full transition-all duration-300"
-                          style={{ width: `${proj.progress}%` }}
-                        />
-                      </div>
-                    </div>
+                    )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#9C9388] dark:text-[#736C62]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#9C9388] dark:text-[#736C62]">
                       <span>
                         {noteCount} Catatan{fragCount > 0 ? ` · ${fragCount} Fragments` : ''}
                       </span>
@@ -1990,6 +2369,7 @@ export const ProjectsPage: React.FC = () => {
             title: data.title,
             description: data.description,
             status: initialStatus,
+            mode: data.mode,
             deadline: data.deadline,
             initialSections: data.initialSections,
           });

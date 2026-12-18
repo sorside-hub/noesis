@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Note, Fragment, Project, ProjectStatus } from '../../types';
+import { Note, Fragment, Project, ProjectStatus, ProjectWritingMode } from '../../types';
 import { cleanTextForEmbedding } from '../../lib/cloudflareEmbedding';
 import { formatProjectDeadline } from '../../lib/projectMaster';
 import {
@@ -12,6 +12,8 @@ import {
   Calendar,
   ChevronDown,
   ChevronUp,
+  FileText,
+  Layers,
 } from 'lucide-react';
 import { MobileBottomSheet } from '../MobileBottomSheet';
 
@@ -22,6 +24,7 @@ interface ProjectFormModalProps {
   onSubmit: (data: {
     title: string;
     description: string;
+    mode: ProjectWritingMode;
     status: ProjectStatus;
     deadline: string;
     initialSections: string[];
@@ -36,16 +39,21 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
 }) => {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [mode, setMode] = useState<ProjectWritingMode>('single');
   const [status, setStatus] = useState<ProjectStatus>('active');
   const [deadline, setDeadline] = useState('');
   const [sectionsText, setSectionsText] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const editingSectionCount = (editingProject?.sections || []).length;
+  const canSwitchToSingle = !editingProject || editingSectionCount <= 1;
 
   useEffect(() => {
     if (!isOpen) return;
     if (editingProject) {
       setTitle(editingProject.title || '');
       setDescription(editingProject.description || '');
+      setMode(editingProject.mode === 'single' ? 'single' : 'structured');
       setStatus(editingProject.status === 'review' ? 'active' : editingProject.status || 'active');
       setDeadline(editingProject.deadline || '');
       setSectionsText('');
@@ -53,6 +61,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
     } else {
       setTitle('');
       setDescription('');
+      setMode('single');
       setStatus('active');
       setDeadline('');
       setSectionsText('');
@@ -63,13 +72,17 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
-    const initialSections = sectionsText
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean);
+    const initialSections =
+      mode === 'structured'
+        ? sectionsText
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+        : [];
     onSubmit({
       title: title.trim(),
       description: description.trim(),
+      mode,
       status,
       deadline: deadline.trim(),
       initialSections,
@@ -110,10 +123,60 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
               required
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Misal: Esai Bias Kognitif, Skripsi Bab 2, Belajar Sistem Terdistribusi..."
+              placeholder="Misal: Artikel Kebiasaan Fokus, Rangkuman Riset, atau Draf Buku..."
               className="w-full text-xs sm:text-sm px-3 py-2.5 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412] dark:focus:border-[#EA580C]"
               autoFocus={typeof window !== 'undefined' && window.innerWidth >= 768}
             />
+          </div>
+
+          {/* Format Project */}
+          <div>
+            <label className="block text-[11px] font-mono uppercase tracking-wider text-[#9C9388] mb-1.5">
+              Format Project
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={!canSwitchToSingle}
+                onClick={() => setMode('single')}
+                className={`p-2.5 rounded-xl border text-left transition-colors flex flex-col gap-1 ${
+                  mode === 'single'
+                    ? 'border-[#9A3412] dark:border-[#EA580C] bg-[#9A3412]/10 dark:bg-[#EA580C]/15 text-[#9A3412] dark:text-[#EA580C]'
+                    : 'border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1]'
+                } disabled:opacity-45 disabled:cursor-not-allowed`}
+              >
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                  <FileText size={13} />
+                  <span>Tulisan Tunggal</span>
+                </span>
+                <span className="text-[11px] text-[#6B635B] dark:text-[#A8A196] leading-snug">
+                  Artikel, esai, skrip — 1 kanvas utuh
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode('structured')}
+                className={`p-2.5 rounded-xl border text-left transition-colors flex flex-col gap-1 ${
+                  mode === 'structured'
+                    ? 'border-[#9A3412] dark:border-[#EA580C] bg-[#9A3412]/10 dark:bg-[#EA580C]/15 text-[#9A3412] dark:text-[#EA580C]'
+                    : 'border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                  <Layers size={13} />
+                  <span>Multi-Bagian</span>
+                </span>
+                <span className="text-[11px] text-[#6B635B] dark:text-[#A8A196] leading-snug">
+                  Buku, modul, laporan — terbagi per bagian
+                </span>
+              </button>
+            </div>
+            {editingProject && !canSwitchToSingle && mode === 'structured' && (
+              <p className="text-[11px] text-[#9C9388] mt-1.5 leading-snug">
+                Project ini memiliki {editingSectionCount} bagian. Sisakan maksimal 1 bagian jika ingin mengubah ke Tulisan Tunggal.
+              </p>
+            )}
           </div>
 
           <div>
@@ -121,11 +184,11 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
               Tujuan / Ruang Lingkup (Opsional)
             </label>
             <textarea
-              rows={4}
+              rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Tuliskan pertanyaan utama, latar belakang, target karya, atau fokus yang ingin dicapai dalam project ini..."
-              className="w-full min-h-[96px] text-xs sm:text-sm px-3 py-2.5 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412] dark:focus:border-[#EA580C] leading-relaxed resize-y"
+              placeholder="Tuliskan pertanyaan utama, ringkasan topik, atau tujuan yang ingin dicapai..."
+              className="w-full min-h-[80px] text-xs sm:text-sm px-3 py-2.5 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412] dark:focus:border-[#EA580C] leading-relaxed resize-y"
             />
           </div>
 
@@ -168,7 +231,11 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
                 className="text-xs font-medium text-[#6B635B] dark:text-[#A8A196] hover:text-[#9A3412] dark:hover:text-[#EA580C] flex items-center gap-1.5 transition-colors"
               >
                 {showAdvanced ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                <span>Opsi Lanjutan (Status awal, target tanggal, &amp; bab)</span>
+                <span>
+                  {mode === 'single'
+                    ? 'Opsi Lanjutan (Status awal & target tanggal)'
+                    : 'Opsi Lanjutan (Status awal, target tanggal, & bagian)'}
+                </span>
               </button>
             </div>
           )}
@@ -233,10 +300,10 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
                 )}
               </div>
 
-              {!editingProject && (
+              {!editingProject && mode === 'structured' && (
                 <div>
                   <label className="block text-[11px] font-mono uppercase tracking-wider text-[#9C9388] mb-1">
-                    Susunan Bagian / Bab Awal (Opsional, 1 baris per bagian)
+                    Susunan Bagian Awal (Opsional, 1 baris per bagian)
                   </label>
                   <textarea
                     rows={3}
@@ -246,7 +313,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
                     className="w-full text-xs px-3 py-2 rounded-xl border border-[#E8E2D8] dark:border-[#2F2B28] bg-white dark:bg-[#221F1E] text-[#221F1D] dark:text-[#EDE8E1] focus:outline-none focus:border-[#9A3412] dark:focus:border-[#EA580C] resize-none"
                   />
                   <p className="text-[11px] text-[#9C9388] mt-1">
-                    Kosongkan jika ingin mulai dengan proyek kosong—kamu bisa tambah bagian manual atau pakai AI Kerangka di Studio.
+                    Kosongkan jika ingin mulai kosong — bagian bisa ditambah manual atau pakai AI Kerangka nanti.
                   </p>
                 </div>
               )}

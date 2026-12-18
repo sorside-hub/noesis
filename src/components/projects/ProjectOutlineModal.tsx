@@ -166,7 +166,7 @@ export const ProjectOutlineModal: React.FC<ProjectOutlineModalProps> = ({
                 AI Susun Kerangka
               </h3>
               <p className="text-[11px] text-[#6B635B] dark:text-[#A8A196] truncate">
-                Rancang struktur bab dari tujuan project &amp; {totalMaterials} bahan tertaut.
+                Rancang susunan bagian dari tujuan project &amp; {totalMaterials} bahan tertaut.
               </p>
             </div>
           </div>

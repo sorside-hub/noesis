@@ -6,11 +6,11 @@ import { ViewMode } from '../types';
 import { Feather, BookOpen, FolderKanban, Sparkles, Edit3, X } from 'lucide-react';
 
 export const MobileNav: React.FC = () => {
-  const { activeView, setActiveView, selectTab, openFragmentDrawer, createNote, setActiveNoteId } = useNoesis();
+  const { activeView, activeProjectId, setActiveView, selectTab, openFragmentDrawer, createNote, setActiveNoteId } = useNoesis();
   const isKeyboardOpen = useVirtualKeyboardOpen();
   const [isFabMenuOpen, setIsFabMenuOpen] = useState(false);
 
-  const showFab = activeView !== 'editor';
+  const showFab = activeView !== 'editor' && !(activeView === 'projects' && Boolean(activeProjectId));
 
   useBackOverlay(isFabMenuOpen && showFab && !isKeyboardOpen, () => setIsFabMenuOpen(false), 'mobile-fab-menu');
 

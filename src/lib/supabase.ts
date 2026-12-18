@@ -5,6 +5,7 @@ import {
   DiscoverConnectionRecord,
   Project,
   ProjectStatus,
+  ProjectWritingMode,
   CopilotChatMessage,
 } from '../types';
 
@@ -746,17 +747,22 @@ export const normalizeProjectStatus = (status: unknown): ProjectStatus => {
   return 'active';
 };
 
+export const normalizeProjectMode = (mode: unknown): ProjectWritingMode => {
+  return mode === 'single' ? 'single' : 'structured';
+};
+
 const isMissingRelationError = (error: any): boolean => {
   if (!error) return false;
   const code = String(error.code || '');
   const msg = String(error.message || '');
-  return code === '42P01' || code === 'PGRST205' || /does not exist|schema cache/i.test(msg);
+  return code === '42P01' || code === 'PGRST205' || /relation .* does not exist|could not find the table/i.test(msg);
 };
 
 export const toDbProject = (project: Project) => ({
   id: project.id,
   title: project.title,
   description: project.description || '',
+  mode: normalizeProjectMode(project.mode),
   status: normalizeProjectStatus(project.status),
   progress: Number(project.progress) || 0,
   enable_word_goal: Boolean(project.enableWordGoal),
@@ -775,6 +781,7 @@ export const fromDbProject = (row: any): Project => ({
   id: row.id,
   title: row.title || '',
   description: row.description || '',
+  mode: normalizeProjectMode(row.mode),
   status: normalizeProjectStatus(row.status),
   progress: Number(row.progress) || 0,
   enableWordGoal: Boolean(row.enable_word_goal),
@@ -837,12 +844,32 @@ export const upsertProjectToSupabase = async (
     if (userId) dbRow.user_id = userId;
     const { error } = await client.from('projects').upsert(dbRow, { onConflict: 'id' });
     if (error) {
+      const code = String(error.code || '');
+      const msg = String(error.message || '');
+
+      // Graceful fallback if user's Supabase DB doesn't have the newer `mode` column yet
+      if (msg.includes('mode') && (code === 'PGRST204' || code === '42703' || /column|schema cache/i.test(msg))) {
+        const { mode: _ignoredMode, ...legacyRow } = dbRow;
+        const { error: retryModeErr } = await client
+          .from('projects')
+          .upsert(legacyRow, { onConflict: 'id' });
+        if (!retryModeErr) {
+          return { ok: true };
+        }
+        if (String(retryModeErr.code || '') === '23514' && legacyRow.status === 'draft') {
+          const { error: retryDraftErr } = await client
+            .from('projects')
+            .upsert({ ...legacyRow, status: 'active' }, { onConflict: 'id' });
+          if (!retryDraftErr) return { ok: true };
+        }
+      }
+
       if (isMissingRelationError(error)) {
         console.warn('Supabase projects table missing during upsert:', error.message);
         return { ok: false, tableMissing: true };
       }
       // Graceful fallback if user's Supabase DB still has the older projects_status_check without 'draft'
-      if (String(error.code || '') === '23514' && dbRow.status === 'draft') {
+      if (code === '23514' && dbRow.status === 'draft') {
         const { error: retryErr } = await client
           .from('projects')
           .upsert({ ...dbRow, status: 'active' }, { onConflict: 'id' });

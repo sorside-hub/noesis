@@ -188,7 +188,7 @@ export const ProjectMasterView: React.FC<ProjectMasterViewProps> = ({
           {sortedSections.length === 0 ? (
             <div className="py-10 text-center space-y-3">
               <p className="text-xs sm:text-sm text-[#6B635B] dark:text-[#A8A196]">
-                Belum ada bagian atau bab yang ditulis pada project ini.
+                Belum ada bagian yang ditulis pada project ini.
               </p>
               {onAddFirstSection && (
                 <button

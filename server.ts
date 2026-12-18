@@ -6,6 +6,7 @@ import {
   getAiHealthSnapshot,
   synthesizeWithGemini,
   analyzeConnectionWithGemini,
+  triageConnectionsWithGemini,
   summarizeClusterWithGemini,
   suggestTagsWithGemini,
   suggestTitleWithGemini,
@@ -104,6 +105,20 @@ async function startServer() {
       return res.status(err?.status || 500).json({
         success: false,
         error: err?.message || 'Gagal menganalisis keterkaitan catatan.',
+      });
+    }
+  });
+
+  // 2b. BATCH TRIAGE CONNECTIONS ENDPOINT (Filter surface-level / loose links)
+  app.post('/api/discover/triage-connections', async (req: Request, res: Response) => {
+    try {
+      const payload = await triageConnectionsWithGemini(process.env, req.body);
+      return res.json(payload);
+    } catch (err: any) {
+      console.error('Error in /api/discover/triage-connections:', err);
+      return res.status(err?.status || 500).json({
+        success: false,
+        error: err?.message || 'Gagal menyaring koneksi catatan.',
       });
     }
   });
